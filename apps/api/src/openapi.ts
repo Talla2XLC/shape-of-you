@@ -35,6 +35,9 @@ import {
   CreateWorkoutSessionSchema,
   ErrorResponseSchema,
   FoodOverlaySchema,
+  FiberTargetSchema,
+  RecentEnergyBalanceSchema,
+  RecentEnergyBalanceQuerySchema,
   FoodSchema,
   HealthResponseSchema,
   IngredientSchema,
@@ -781,6 +784,19 @@ function mealPaths(): Record<string, object> {
         }
       }
     },
+    "/v1/nutrition/fiber-target": {
+      get: {
+        tags: ["nutrition-meals"],
+        summary: "Read the Person's daily fiber target",
+        responses: { "200": { description: "Daily fiber target", content: { "application/json": { schema: FiberTargetSchema } } } }
+      },
+      put: {
+        tags: ["nutrition-meals"],
+        summary: "Set or clear the Person's daily fiber target",
+        requestBody: { required: true, content: { "application/json": { schema: FiberTargetSchema } } },
+        responses: { "200": { description: "Daily fiber target", content: { "application/json": { schema: FiberTargetSchema } } } }
+      }
+    },
     "/v1/nutrition/daily-totals": {
       get: {
         tags: ["nutrition-meals"],
@@ -1289,6 +1305,20 @@ function connectedProviderDataPaths(): Record<string, object> {
 
 function dailyProjectionPaths(): Record<string, object> {
   return {
+    "/v1/energy-balance": {
+      get: {
+        tags: ["daily-projections"],
+        summary: "Read the energy balance over seven previous local dates",
+        parameters: [
+          schemaParameter("localDate", "query", true, DailyProjectionQuerySchema.properties.localDate),
+          schemaParameter("timezone", "query", true, DailyProjectionQuerySchema.properties.timezone),
+          schemaParameter("incompleteIntakeDates", "query", false, RecentEnergyBalanceQuerySchema.properties.incompleteIntakeDates)
+        ],
+        responses: {
+          "200": { description: "Recent energy balance and weight trend coverage", content: { "application/json": { schema: RecentEnergyBalanceSchema } } }
+        }
+      }
+    },
     "/v1/day-projections": {
       get: {
         tags: ["daily-projections"],

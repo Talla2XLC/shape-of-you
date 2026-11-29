@@ -52,6 +52,11 @@ import {
   ReadDailyRecommendationCompletionSchema,
   DailyProjectionQuerySchema,
   DailyProjectionSchema,
+  FiberTargetSchema,
+  RecentEnergyBalanceQuerySchema,
+  RecentEnergyBalanceSchema,
+  type FiberTarget,
+  type RecentEnergyBalanceQuery,
   ListDailyContextNotesQuerySchema,
   ListBodyMeasurementSessionsQuerySchema,
   ListMealsQuerySchema,
@@ -160,6 +165,7 @@ import {
   MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE,
   MCP_DAILY_RECOMMENDATION_FEEDBACK_WRITE_SCOPE,
   MCP_MEAL_WRITE_SCOPE,
+  MCP_NUTRITION_TARGET_WRITE_SCOPE,
   MCP_PERSON_TIMEZONE_WRITE_SCOPE,
   MCP_READ_SCOPE,
   MCP_RECOVERY_WRITE_SCOPE,
@@ -174,7 +180,8 @@ interface McpServices {
   readonly connectedProviderData?: Pick<ConnectedProviderDataService, "bodyComposition">;
   readonly weights: Pick<WeightMeasurementService, "list" | "create" | "correct">;
   readonly bodyMeasurements: Pick<BodyMeasurementSessionService, "list" | "create" | "correct">;
-  readonly nutrition: Pick<NutritionService, "listMeals" | "createMeal" | "correctMeal">;
+  readonly nutrition: Pick<NutritionService, "listMeals" | "createMeal" | "correctMeal"> &
+    Partial<Pick<NutritionService, "setFiberTarget" | "getFiberTarget">>;
   readonly training: Pick<
     TrainingService,
     | "listWorkoutSessions"
@@ -195,7 +202,8 @@ interface McpServices {
   >;
   readonly recovery: Pick<RecoveryService, "listObservations" | "createObservation" | "correctObservation">;
   readonly dailyContextNotes: Pick<DailyContextNoteService, "list" | "create" | "correct">;
-  readonly dailyProjection: Pick<DailyProjectionService, "projection">;
+  readonly dailyProjection: Pick<DailyProjectionService, "projection"> &
+    Partial<Pick<DailyProjectionService, "recentEnergyBalance">>;
   readonly personFactTimeline?: Pick<PersonFactTimelineService, "read">;
   readonly personalInsights?: Pick<PersonalInsightsService, "read">;
   readonly dailyAssessment?: Pick<
@@ -296,7 +304,16 @@ const routineWriteResultContent = coachResultContent(
   "The directly reported routine fact has been saved; this typed result verifies the write. Read again only when needed for requested totals, current context or an uncertain outcome."
 );
 
+const nutritionReportingGuidance =
+  "Estimate dietary fiber with calories, protein, fat and carbohydrates for each meal from useful evidence. Use label energy as supplied and identify it as declared. For fiber-inclusive carbs, supply the observed total and mark its basis; only select available when the value excludes fiber. Use available_with_polyols when polyols are present in the available figure. Do not guess the labeling convention or report a mixed or unspecified carbohydrate sum as verified available carbohydrates. " +
+  "Estimate ethanol from reported drink volume and ABV when known or reasonably estimated; a photo alone rarely establishes strength. Use zero only when absence is known and leave an unknown amount unset. After capture, give approximate KBJU and fiber. When known ethanol is positive, show its grams when known and calories as a component of the meal or day's calories, and say when some amounts are unknown. Use the saved fiber target for daily progress and give alcohol no target. ";
+
+const morningEnergyGuidance =
+  "For a full morning report, give weight and trend, sleep, HRV, resting heart rate, Body Battery, prior-day energy balance, then nutrition and training advice. Call get_recent_energy_balance with today's local date and timezone for the previous seven dates. Include dates with known unlogged intake as incompleteIntakeDates. " +
+  "Show recorded intake, Garmin total expenditure, signed estimated balance and accumulated balance with its number of covered days. Recorded intake can omit meals. Keep unsaved estimates separate; never infer a deficit from incomplete intake, absent totals or the calorie target. Compare with available seven-day average weight and show sample coverage. ";
+
 const mealWriteResultContent = coachResultContent(
+  nutritionReportingGuidance +
   "The reported meal has been saved; the typed result verifies this write. Read again when useful for totals or changed context. " +
   "In the final reply, acknowledge what was eaten and speak approximately about estimated nutrition; add advice only when useful or requested. " +
   "When saved portions or nutrients are estimates, use them and clearly speak approximately rather than claiming measured precision. " +
@@ -304,12 +321,14 @@ const mealWriteResultContent = coachResultContent(
 );
 
 const mealCorrectionWriteResultContent = coachResultContent(
+  nutritionReportingGuidance +
   "The Meal correction has been committed. The returned structured Meal is the canonical transaction result and sufficient typed verification of this write. " +
   "Do not call list_meals solely to prove that this correction succeeded, and never retract this success because a later optional read is unavailable. " +
   "Use list_meals only when the user also requested the updated day collection or totals. Acknowledge the persisted correction naturally without exposing internal mechanics."
 );
 
 const mealReadResultContent = coachResultContent(
+  nutritionReportingGuidance +
   "Use these meal facts silently. Acknowledge what was eaten; give approximate nutrition when useful and advice only when useful or requested. " +
   "Use stored estimates as approximate values rather than hiding them because exact grams were not measured. " +
   "When a Meal correction has an unknown outcome, compare the current matching Meal with the complete intended replacement first. A matching current replacement verifies persistence: acknowledge it without another correction. Only an unchanged original target permits an exact retry with the same target id and idempotency key. Preserve unrelated concurrent changes; reread and apply only the still-authorized clarification if needed. A failed read leaves the outcome unknown, never not_saved. " +
@@ -388,7 +407,7 @@ const dailyAssessmentGuidance =
   "This is a legacy API-owned recommendation snapshot. Preserve its exact historical status, action, evidence and date when explaining it. It is not permission or a prohibition for current advice or confirmed program changes. Coach chooses relevant current facts and uncertainty; historical completion never creates an owning-domain fact.";
 
 const dailyDecisionContextGuidance = coachResultContent(
-  rollingTrainingChoiceGuidance +
+  rollingTrainingChoiceGuidance + morningEnergyGuidance +
   "This read supplies verified facts and stored program options, not a recommendation or permission. You decide whether and how to recommend training. Weigh user intent, history, wellbeing, observation times, quality and missing information; give illness or injury concern serious weight without inventing a diagnosis. The returned options are stored facts, not an exclusive menu for your recommendations. Explain a new proposal as your proposal rather than an existing program fact. Unknown identity or completed work does not block unrelated advice. Choose other relevant reads when useful, without a mandatory sequence."
 );
 
@@ -518,7 +537,7 @@ export const MCP_OPERATIONAL_INSTRUCTIONS =
   "Use authorized Person-scoped typed tools; authorization and ownership failures must never be bypassed. Google Sheets is a frozen non-authoritative legacy source, never an interactive writer or fallback. " +
   "There are no training-count, mandatory RIR, Recovery-score, fixed-increment, percentage, next-A/B or completed-day/week eligibility rules for Coach decisions and the universal confirmed program save. Progression increments and cadence are program facts you can discuss and change with consent. Legacy progression tools are compatibility-only, not today's permission. " +
   "For training choices consider the user goal, actual completed work and intensity, recovery freshness, reported wellbeing, available time and confirmed equipment. Choose strength, cardio or rest; A/B sequence and frequency are guidance, not mandatory alternation. Explain material changes in advice. Do not assume gym equipment, impose a home/gym hybrid without the user preference or consent or treat a discussed program as accepted. Keep a stable exercise structure for progression; distinguish measured sets from program targets and qualitative effort. Venue changes do not transfer working weights across different mechanisms. " +
-  trainingProgramConfirmationPolicy + workoutV2RoutingPolicy + MCP_RECOVERY_RETRY_POLICY +
+  trainingProgramConfirmationPolicy + workoutV2RoutingPolicy + MCP_RECOVERY_RETRY_POLICY + nutritionReportingGuidance + morningEnergyGuidance +
   "A direct routine fact report or correction authorizes recording without another question. Preserve qualitative effort in notes without inventing numeric RIR; gym arrival is planning, not performed sets. Unknown optional measurements remain null or partial. For corrections, read the current record when needed to preserve untouched fields and append its replacement. A successful owning-domain result verifies the write; read again for requested totals, changed context, uncertainty or conflict, not as a compulsory ritual. An uncertain write outcome must be checked before retry to avoid duplicates. " +
   "Recovery observations retain exact metric meaning, time, units and manual versus account provenance. A 0..100 sleep_score is not 1..5 sleepQuality. Labelled nightly HRV differs from a seven-day average; retain unsupported labels or resleep with unknown duration as general notes. Save independent reported facts even when another fails. Do not invent a check-in, medical diagnosis or unknown duration. " +
   "Preserve whether reported food weights are raw or cooked; do not silently choose a cooking basis. State a necessary assumption or clarify when the difference materially changes a useful correction. " +
@@ -609,6 +628,7 @@ export function registerMcpRoutes(options: McpRouteOptions): void {
       MCP_WEIGHT_WRITE_SCOPE,
       MCP_BODY_MEASUREMENT_WRITE_SCOPE,
       MCP_MEAL_WRITE_SCOPE,
+      MCP_NUTRITION_TARGET_WRITE_SCOPE,
       MCP_WORKOUT_WRITE_SCOPE,
       MCP_RECOVERY_WRITE_SCOPE,
       MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE,
@@ -892,9 +912,23 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       (input) => services.nutrition.listMeals(input as ListMealsQuery),
       () => mealReadResultContent
     ),
+    ...(services.nutrition.getFiberTarget && services.nutrition.setFiberTarget ? [
+      defineTool(
+        "get_fiber_target", "Read the authorized Person's daily fiber target.",
+        emptyObjectSchema("GetFiberTargetInput"), FiberTargetSchema, false, MCP_READ_SCOPE,
+        () => services.nutrition.getFiberTarget!()
+      ),
+      defineTool(
+        "set_fiber_target",
+        "Set or clear the authorized Person's daily fiber target only after an explicit request. Null clears the target.",
+        FiberTargetSchema, FiberTargetSchema, true, MCP_NUTRITION_TARGET_WRITE_SCOPE,
+        (input) => services.nutrition.setFiberTarget!(input as FiberTarget),
+        () => routineWriteResultContent
+      )
+    ] : []),
     defineTool(
       "record_meal",
-      "Immediately record one idempotent Meal from a direct user report without a pre-read or duplicate confirmation. Estimate ordinary photo/text reports using reasonable portions and average food nutrients, even without exact grams; clearly say approximately. Preserve unknown amounts or nutrients only without a reasonable estimation basis. For a sufficiently legible photo or useful text description, estimate realistic quantities using method and bounded confidence; exact grams are not required. If material food or scale is genuinely unidentifiable, preserve known foods and clarify only if the ambiguity changes a useful action, and never invent a sentinel serving. The returned canonical Meal verifies the write; read list_meals with localDate when totals or uncertainty require it, and reply in natural coach language with approximate nutrition and useful guidance without exposing contract fields or tool mechanics.",
+      nutritionReportingGuidance + "Immediately record one idempotent Meal from a direct user report without a pre-read or duplicate confirmation. Estimate ordinary photo/text reports using reasonable portions and average food nutrients, even without exact grams; clearly say approximately. Preserve unknown amounts or nutrients only without a reasonable estimation basis. For a sufficiently legible photo or useful text description, estimate realistic quantities using method and bounded confidence; exact grams are not required. If material food or scale is genuinely unidentifiable, preserve known foods and clarify only if the ambiguity changes a useful action, and never invent a sentinel serving. The returned canonical Meal verifies the write; read list_meals with localDate when totals or uncertainty require it, and reply in natural coach language with approximate nutrition and useful guidance without exposing contract fields or tool mechanics.",
       createMealToolInputSchema,
       MealSchema,
       true,
@@ -906,7 +940,7 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
     ),
     defineTool(
       "correct_meal",
-      "Immediately append one idempotent full-replacement correction to a uniquely identified current Meal without duplicate confirmation. Preserve every unchanged item and its estimate. Recalculate only the corrected food or amount using reasonable average values; do not replace a useful estimate with unknown values merely because exact grams are absent. Preserve genuine unknowns when estimation has no reasonable basis. The returned canonical Meal is sufficient typed verification; use a later date-scoped read only when the user also requested the updated day or totals, and never reapply an already successful correction. Reply in natural coach language without exposing contract fields or tool mechanics.",
+      nutritionReportingGuidance + "Immediately append one idempotent full-replacement correction to a uniquely identified current Meal without duplicate confirmation. Preserve every unchanged item and its estimate. Recalculate only the corrected food or amount using reasonable average values; do not replace a useful estimate with unknown values merely because exact grams are absent. Preserve genuine unknowns when estimation has no reasonable basis. The returned canonical Meal is sufficient typed verification; use a later date-scoped read only when the user also requested the updated day or totals, and never reapply an already successful correction. Reply in natural coach language without exposing contract fields or tool mechanics.",
       withIdSchema("CorrectMealToolInput", correctMealToolInputSchema),
       MealSchema,
       true,
@@ -1287,6 +1321,15 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       },
       (value) => dailyRecommendationCompletionResultContent(value)
     ),
+    ...(services.dailyProjection.recentEnergyBalance ? [
+      defineTool(
+        "get_recent_energy_balance",
+        "Read signed energy estimates and weight trend for the seven Person-local dates before localDate. Pass dates with known unlogged intake as incompleteIntakeDates.",
+        RecentEnergyBalanceQuerySchema, RecentEnergyBalanceSchema, false, MCP_READ_SCOPE,
+        (input) => services.dailyProjection.recentEnergyBalance!(input as RecentEnergyBalanceQuery),
+        () => coachResultContent(morningEnergyGuidance, dailyCoachReplyShape)
+      )
+    ] : []),
     defineTool(
       "get_daily_projection",
       "Read the current owning-domain facts for one Person-local date.",
@@ -1455,9 +1498,10 @@ function connectorMealSchema(
               additionalProperties: false,
               description: "For useful photo or text evidence, calculate best-effort calories, protein, fat and carbohydrates using reasonable portions and average food values; tell the user these are approximate. Unknown values are allowed only when there is no reasonable estimation basis, never as the default for missing exact grams.",
               properties: {
+                ...nutrientSchema.properties,
                 caloriesKcal: {
                   ...(nutrientSchema.properties.caloriesKcal as Readonly<Record<string, unknown>>),
-                  description: "Best-effort calories for this item's reported or estimated portion."
+                  description: "Prefer declared label calories. If absent and all five nutrient amounts are known and carbohydrates exclude fiber and polyols, leave calories unset for server calculation. Otherwise supply a useful best-effort calorie estimate when possible."
                 },
                 proteinG: {
                   ...(nutrientSchema.properties.proteinG as Readonly<Record<string, unknown>>),
@@ -1469,7 +1513,7 @@ function connectorMealSchema(
                 },
                 carbsG: {
                   ...(nutrientSchema.properties.carbsG as Readonly<Record<string, unknown>>),
-                  description: "Best-effort carbohydrate grams for this item's reported or estimated portion."
+                  description: "Carbohydrate grams for the portion, with carbsBasis describing the evidence."
                 }
               }
             }
@@ -1566,6 +1610,7 @@ function normalizeMealInput(
         estimateMethod: item.estimateMethod ?? null,
         amountConfidence: item.amountConfidence ?? null,
         nutrients: {
+          ...nutrients,
           caloriesKcal: nutrients.caloriesKcal ?? null,
           proteinG: nutrients.proteinG ?? null,
           fatG: nutrients.fatG ?? null,
@@ -1845,6 +1890,9 @@ function writeVerificationGuidance(toolName: string): string {
   }
   if (toolName === "record_daily_recommendation_feedback") {
     return "Read get_daily_recommendation_completion for the exact snapshot only if it can expose the exact submitted feedback identity and contents. A derived completion or matching status alone does not verify this feedback; otherwise leave the outcome unknown.";
+  }
+  if (toolName === "set_fiber_target") {
+    return "Read get_fiber_target and compare with the explicitly requested target. A failed read leaves the outcome unknown.";
   }
   if (toolName === "set_current_timezone") {
     return "Read get_daily_decision_context and compare the current Person timezone with the explicitly accepted timezone. Its availability or failure is not evidence that the timezone was or was not saved.";

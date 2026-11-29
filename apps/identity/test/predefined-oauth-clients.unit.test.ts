@@ -37,6 +37,7 @@ describe("predefined OAuth clients", () => {
           "daily-context-note:write",
           "daily-recommendation-feedback:write",
           "meal:write",
+          "nutrition-target:write",
           "recovery:write",
           "workout:write"
         ],
@@ -84,7 +85,7 @@ describe("predefined OAuth clients", () => {
 
   it("fails closed for an unsupported manifest version", () => {
     expect(() =>
-      resolvePredefinedOAuthClients(callback, webCallback, { version: 1, clients: [] })
+      resolvePredefinedOAuthClients(callback, webCallback, { version: 6, clients: [] })
     ).toThrow("manifest version is unsupported");
   });
 

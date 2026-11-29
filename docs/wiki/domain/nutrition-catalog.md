@@ -28,6 +28,11 @@ Person overlays store alias, favorite/hidden state, and preferred serving as
 references, not copied definitions. Private foods/recipes have an owner and are
 not published automatically.
 
+Ingredient and Food versions can store dietary fiber, ethanol, carbohydrate
+basis, and energy provenance with their reference quantity. Existing versions
+have unknown values for these additions. A new version may derive energy from
+compatible, complete inputs when declared calories are absent.
+
 External `CatalogSourceRecord` is source-neutral staging with provider key,
 external ID, checksum, parser version, license/terms, and review state. Import
 is idempotent within source. Canonical match/merge is explicit; name alone is
@@ -49,6 +54,8 @@ stored relationally rather than as a generic JSON fact payload.
   TASK-0049 quality evidence.
 
 ## Decisions
+
+- [Nutrient evidence and energy balance](../../adr/20261129-model-nutrient-evidence-and-energy-balance.md).
 
 - [Layered Nutrition ADR](../../adr/20260731-use-layered-versioned-nutrition-catalog.md).
 - [Nutrition import ADR](../../adr/20260824-import-nutrition-as-one-typed-fitness-tracker-domain.md).

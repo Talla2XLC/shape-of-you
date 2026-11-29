@@ -3,13 +3,18 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import type {
   DailyProjection,
   DailyProjectionQuery,
-  DaySnapshot
+  DaySnapshot,
+  RecentEnergyBalance,
+  RecentEnergyBalanceQuery,
+  WeightMeasurement
 } from "@shape-of-you/contracts";
 
 import { BodyMeasurementSessionService } from "../body-measurement-sessions/body-measurement-session.service.js";
 import { CoachingService } from "../coaching/coaching.service.js";
 import { DailyContextNoteService } from "../daily-context-notes/daily-context-note.service.js";
 import { assertIanaTimezone, assertLocalDate } from "../domain/date-context.js";
+import { DomainValidationError } from "../domain/errors.js";
+import { shiftLocalDate } from "../progress-overview/progress-data-coverage.policy.js";
 import { NutritionService } from "../nutrition/nutrition.service.js";
 import { RecoveryService } from "../recovery/recovery.service.js";
 import { TrainingService } from "../training/training.service.js";
@@ -43,11 +48,63 @@ export class DailyProjectionService {
     };
   }
 
+  /** Projects the seven local dates before the supplied anchor from current owner facts. */
+  public async recentEnergyBalance(query: RecentEnergyBalanceQuery): Promise<RecentEnergyBalance> {
+    assertLocalDate(query.localDate);
+    assertIanaTimezone(query.timezone);
+    const from = shiftLocalDate(query.localDate, -7);
+    const to = shiftLocalDate(query.localDate, -1);
+    const priorFrom = shiftLocalDate(query.localDate, -14);
+    const incomplete = new Set(query.incompleteIntakeDates ?? []);
+    for (const date of incomplete) {
+      assertLocalDate(date);
+      if (date < from || date > to) throw new DomainValidationError("Incomplete intake date is outside the report");
+    }
+
+    const [meals, weights, fitness] = await Promise.all([
+      this.nutrition.listMealsForLocalDateRange(from, to),
+      this.weights.listForLocalDateRange(priorFrom, to),
+      this.connectedData?.isConfigured()
+        ? this.connectedData.fitness({ fromDate: from, toDate: to })
+        : { items: [] }
+    ]);
+
+    const days: RecentEnergyBalance["days"] = Array.from({ length: 7 }, (_, index) => {
+      const localDate = shiftLocalDate(from, index);
+      const items = meals.filter(meal => meal.localDate === localDate).flatMap(meal => meal.items);
+      const calories = items.flatMap(item => item.nutrients.caloriesKcal === null ? [] : [item.nutrients.caloriesKcal]);
+      const intakeKcal = calories.length ? round(calories.reduce((sum, value) => sum + value, 0)) : null;
+      const intakeCoverage = incomplete.has(localDate) || calories.length < items.length ? "partial"
+        : items.length === 0 ? "no_meals" : "recorded_meals_only";
+      const summaries = fitness.items.filter(item =>
+        item.provider === "garmin_personal" && item.localDate === localDate && !item.withdrawn);
+      const garminTotalExpenditureKcal = summaries.length === 1
+        ? summaries[0]!.values.totalExpenditureKcal : null;
+      const balanceKcal = intakeCoverage === "recorded_meals_only" && intakeKcal !== null &&
+        garminTotalExpenditureKcal !== null ? round(intakeKcal - garminTotalExpenditureKcal) : null;
+      return { localDate, intakeKcal, intakeCoverage, garminTotalExpenditureKcal, balanceKcal };
+    });
+    const balances = days.flatMap(day => day.balanceKcal === null ? [] : [day.balanceKcal]);
+    const currentWeight = averageWeight(weights.filter(item => item.localDate >= from));
+    const previousWeight = averageWeight(weights.filter(item => item.localDate < from));
+    return {
+      timezone: query.timezone,
+      days,
+      accumulatedBalanceKcal: balances.length ? round(balances.reduce((sum, value) => sum + value, 0)) : null,
+      balanceDayCount: balances.length,
+      averageWeightKg: currentWeight.average,
+      weightDayCount: currentWeight.days,
+      previousAverageWeightKg: previousWeight.average,
+      previousWeightDayCount: previousWeight.days
+    };
+  }
+
   private async compose(localDate: string, timezone: string): Promise<DaySnapshot> {
     const [
       weights,
       bodySessions,
       dailyTotals,
+      fiberTarget,
       meals,
       workoutSessions,
       contextNotes,
@@ -58,6 +115,7 @@ export class DailyProjectionService {
       this.weights.listForLocalDate(localDate),
       this.bodyMeasurements.listForLocalDate(localDate),
       this.nutrition.dailyTotals(localDate),
+      this.nutrition.getFiberTarget(),
       this.nutrition.listMealsForLocalDate(localDate),
       this.training.listWorkoutSessionsForLocalDate(localDate),
       this.dailyContextNotes.listForLocalDate(localDate),
@@ -92,12 +150,19 @@ export class DailyProjectionService {
         }))
       },
       nutrition: {
-        ...(nutrition.item ? { connectedDay: nutrition.item } : {}),        totals: {
+        ...(nutrition.item ? { connectedDay: nutrition.item } : {}),
+        fiberTargetG: fiberTarget.fiberTargetG,
+        totals: {
           mealCount: dailyTotals.mealCount,
           caloriesKcal: dailyTotals.totals.caloriesKcal,
           proteinG: dailyTotals.totals.proteinG,
           fatG: dailyTotals.totals.fatG,
           carbsG: dailyTotals.totals.carbsG,
+          carbsBasis: dailyTotals.totals.carbsBasis ?? null,
+          fiberG: dailyTotals.totals.fiberG ?? null,
+          alcoholG: dailyTotals.totals.alcoholG ?? null,
+          alcoholCaloriesKcal: dailyTotals.alcoholCaloriesKcal ?? null,
+          ...(dailyTotals.nutrientCoverage ? { nutrientCoverage: dailyTotals.nutrientCoverage } : {}),
           nutritionCompleteness: dailyTotals.nutritionCompleteness,
           incompleteMealCount: dailyTotals.incompleteMealCount
         },
@@ -141,4 +206,18 @@ export class DailyProjectionService {
       }
     };
   }
+}
+
+function round(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function averageWeight(weights: readonly WeightMeasurement[]): { average: number | null; days: number } {
+  const byDate = new Map<string, { sum: number; count: number }>();
+  for (const weight of weights) {
+    const previous = byDate.get(weight.localDate) ?? { sum: 0, count: 0 };
+    byDate.set(weight.localDate, { sum: previous.sum + weight.weightKg, count: previous.count + 1 });
+  }
+  const average = byDate.size ? round([...byDate.values()].reduce((sum, day) => sum + day.sum / day.count, 0) / byDate.size) : null;
+  return { average, days: byDate.size };
 }

@@ -13,6 +13,7 @@ import type {
   DailyNutritionTotals,
   Food,
   FoodOverlay,
+  FiberTarget,
   Ingredient,
   ListMealsQuery,
   Meal,
@@ -209,6 +210,16 @@ export class NutritionService {
       throw new NotFoundError("Meal was not found");
     }
     return history;
+  }
+
+  /** Reads the active Person's configured daily fiber target. */
+  public async getFiberTarget(): Promise<FiberTarget> {
+    return { fiberTargetG: await this.store.getFiberTarget(this.personContext.getPersonId()) };
+  }
+
+  /** Updates the active Person's daily fiber target after transport validation. */
+  public async setFiberTarget(input: FiberTarget): Promise<FiberTarget> {
+    return { fiberTargetG: await this.store.setFiberTarget(this.personContext.getPersonId(), input.fiberTargetG) };
   }
 
   /** Calculates daily nutrition totals from current Meal snapshots only. */

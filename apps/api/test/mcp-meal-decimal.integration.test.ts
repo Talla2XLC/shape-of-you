@@ -66,7 +66,46 @@ describe("Decimal Meal capture across client schema, MCP and PostgreSQL", () => 
       }] });
       expect(result.isError).not.toBe(true);
       expect(result.structuredContent.items[0]).toMatchObject({ amountKind: "quantified", estimateMethod: null, amountConfidence: null });
-      expect(result.structuredContent.totals).toEqual({ caloriesKcal: 635, proteinG: 65, fatG: 11, carbsG: 69 });
+      expect(result.structuredContent.totals).toMatchObject({ caloriesKcal: 635, proteinG: 65, fatG: 11, carbsG: 69, fiberG: null, alcoholG: null });
+    } finally { await server.close(); }
+  });
+
+  it("persists nullable nutrient evidence and preserves it through a legacy correction", async () => {
+    const { server, call } = await fixture();
+    try {
+      const base = decimalMenuMeal("synthetic-fiber");
+      const item = {
+        label: "Synthetic dinner", quantity: 1, unit: "serving",
+        nutrients: { caloriesKcal: null, proteinG: 10, fatG: 5, carbsG: 20,
+          fiberG: 5, alcoholG: 3, carbsBasis: "total_including_fiber" }
+      };
+      const first = await call("record_meal", { ...base, items: [item] });
+      expect(first.isError).not.toBe(true);
+      const saved = first.structuredContent;
+      expect(saved).toMatchObject({
+        nutritionCompleteness: "complete", nutrientCoverage: { fiberG: "complete", alcoholG: "complete" },
+        alcoholCaloriesKcal: 21,
+        items: [{ nutrients: { caloriesKcal: 176, carbsG: 15, fiberG: 5, alcoholG: 3, caloriesSource: "calculated" } }]
+      });
+      const legacy = { ...base, id: saved.id, dedupeKey: "synthetic-fiber-correction", reason: "Clarify note",
+        items: [{ ...item, nutrients: { caloriesKcal: 176, proteinG: 10, fatG: 5, carbsG: 15 } }] };
+      const corrected = await call("correct_meal", legacy);
+      expect(corrected.isError).not.toBe(true);
+      expect(corrected.structuredContent).toMatchObject({ supersedesId: saved.id,
+        totals: { caloriesKcal: 176, fiberG: 5, alcoholG: 3 } });
+      expect((await call("correct_meal", legacy)).structuredContent.id).toBe(corrected.structuredContent.id);
+      expect((await call("list_meals", { localDate: "2026-10-07" })).structuredContent.items)
+        .toMatchObject([{ id: corrected.structuredContent.id, alcoholCaloriesKcal: 21 }]);
+      const added = await call("correct_meal", {
+        ...legacy, id: corrected.structuredContent.id, dedupeKey: "synthetic-fiber-add-item",
+        items: [legacy.items[0], legacy.items[0]]
+      });
+      expect(added.isError).not.toBe(true);
+      expect(added.structuredContent).toMatchObject({
+        totals: { fiberG: null, alcoholG: null },
+        nutrientCoverage: { fiberG: "partial", alcoholG: "partial" }, alcoholCaloriesKcal: 21,
+        items: [{ nutrients: { fiberG: 5 } }, { nutrients: { fiberG: null, alcoholG: null } }]
+      });
     } finally { await server.close(); }
   });
 

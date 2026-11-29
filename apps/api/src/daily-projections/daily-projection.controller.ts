@@ -2,6 +2,10 @@ import { Controller, Get, Inject, Query, UseInterceptors } from "@nestjs/common"
 import {
   DailyProjectionQuerySchema,
   DailyProjectionSchema,
+  RecentEnergyBalanceQuerySchema,
+  RecentEnergyBalanceSchema,
+  type RecentEnergyBalanceQuery,
+  type RecentEnergyBalance,
   type DailyProjection,
   type DailyProjectionQuery
 } from "@shape-of-you/contracts";
@@ -15,6 +19,16 @@ export class DailyProjectionController {
   public constructor(
     @Inject(DailyProjectionService) private readonly service: DailyProjectionService
   ) {}
+
+  /** Reads the energy balance over the previous seven Person-local dates. */
+  @Get("energy-balance")
+  @UseInterceptors(new JsonSchemaResponseInterceptor(RecentEnergyBalanceSchema))
+  public energyBalance(
+    @Query(new JsonSchemaPipe<RecentEnergyBalanceQuery>(RecentEnergyBalanceQuerySchema, "array"))
+    query: RecentEnergyBalanceQuery
+  ): Promise<RecentEnergyBalance> {
+    return this.service.recentEnergyBalance(query);
+  }
 
   /** Composes current owning-domain facts for one exact local date and timezone. */
   @Get("day-projections")

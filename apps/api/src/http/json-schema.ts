@@ -14,7 +14,7 @@ type JsonSchema = Readonly<Record<string, unknown>>;
 
 function compileSchema(
   schema: JsonSchema,
-  coerceTypes: boolean
+  coerceTypes: boolean | "array"
 ): ValidateFunction {
   const ajv = new Ajv({
     allErrors: true,
@@ -43,7 +43,7 @@ export class JsonSchemaPipe<T> implements PipeTransform<unknown, T> {
    * @param schema - JSON Schema for the boundary value.
    * @param coerceTypes - Whether URL string values may be safely coerced.
    */
-  public constructor(schema: JsonSchema, coerceTypes = false) {
+  public constructor(schema: JsonSchema, coerceTypes: boolean | "array" = false) {
     this.validate = compileSchema(schema, coerceTypes);
   }
 

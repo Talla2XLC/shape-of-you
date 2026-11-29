@@ -20,6 +20,16 @@ parsing, rollback operations, and production deployment remain separate stages.
 
 ## Content
 
+### 2026-11-29 — Dietary fiber, ethanol, and recent energy balance
+
+TASK-0186 adds dietary fiber and ethanol evidence to versioned Nutrition
+snapshots, a Person-specific fiber target, and independent nutrient coverage.
+Coach reports ethanol energy within total calories and compares recorded
+intake with Garmin daily expenditure across seven previous local dates,
+alongside weight averages and coverage. Historical nutrition values are
+preserved. The API migration and both deployables passed isolated checks.
+See the [accepted ADR](../adr/20261129-model-nutrient-evidence-and-energy-balance.md).
+
 ### 2026-11-21 — Typed Garmin import and account transfer delivered
 
 TASK-0182 adds confirmed HRV/sleep score and real latest Body Battery samples,

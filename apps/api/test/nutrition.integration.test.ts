@@ -74,6 +74,21 @@ describe("Nutrition PostgreSQL vertical", () => {
     ]);
   });
 
+  it("sets a Person-specific fiber target and exposes it in daily projections", async () => {
+    const fastify = getFastifyInstance(app);
+    const path = "/v1/nutrition/fiber-target";
+    expect((await fastify.inject({ method: "GET", url: path })).json()).toEqual({ fiberTargetG: null });
+    expect((await fastify.inject({ method: "PUT", url: path, payload: { fiberTargetG: 0 } })).statusCode).toBe(400);
+    const set = await fastify.inject({ method: "PUT", url: path, payload: { fiberTargetG: 30 } });
+    expect(set.statusCode, set.body).toBe(200);
+    expect(set.json()).toEqual({ fiberTargetG: 30 });
+    expect(await new NutritionRepository(database).getFiberTarget(personB)).toBeNull();
+    const day = await fastify.inject({ method: "GET", url: "/v1/day-projections?localDate=2026-11-28&timezone=UTC" });
+    expect(day.statusCode, day.body).toBe(200);
+    expect(day.json().snapshot.nutrition.fiberTargetG).toBe(30);
+    expect((await fastify.inject({ method: "PUT", url: path, payload: { fiberTargetG: null } })).json()).toEqual({ fiberTargetG: null });
+  });
+
   it("reuses shared definitions and isolates private definitions", async () => {
     const fastify = getFastifyInstance(app);
     const sharedResponse = await fastify.inject({
@@ -435,12 +450,12 @@ describe("Nutrition PostgreSQL vertical", () => {
           amountKind: "unknown",
           quantity: null,
           unit: null,
-          nutrients: {
+          nutrients: expect.objectContaining({
             caloriesKcal: null,
             proteinG: null,
             fatG: null,
-            carbsG: null
-          }
+            carbsG: null, fiberG: null, alcoholG: null
+          })
         })]
       })
     ]);
@@ -491,12 +506,12 @@ describe("Nutrition PostgreSQL vertical", () => {
           amountKind: "quantified",
           quantity: 300,
           unit: "ml",
-          nutrients: {
+          nutrients: expect.objectContaining({
             caloriesKcal: 120,
             proteinG: null,
             fatG: null,
-            carbsG: null
-          }
+            carbsG: null, fiberG: null, alcoholG: null
+          })
         })]
       })
     ]);
