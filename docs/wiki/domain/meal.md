@@ -25,8 +25,9 @@ source/dedupe/confidence, meal type, note, and typed items. Interactive and
 existing Meals use `instant` and require `occurredAt`; imported date-only Meals
 use `local_date` and require `occurredAt = null`. The system never substitutes
 midnight for an unknown time. Each item stores quantity, controlled unit,
-calories, protein, fat, and carbs; numeric constraints prevent negative values
-and invalid totals.
+calories, protein, fat, carbs, and optional dietary fiber and ethanol. A nutrient
+snapshot can record a carbohydrate basis and how its energy value was obtained.
+Catalog revisions cannot change stored nutrient evidence.
 
 The Fitness Tracker Nutrition adapter maps one valid legacy `Meals` row to one
 Meal plus one immutable item with `quantity = 1` and `unit = serving`. The item
@@ -46,6 +47,8 @@ a query projection over current Meals for Person and local date, not a
   accepted TASK-0049 live dry-run.
 
 ## Decisions
+
+- [Nutrient evidence and energy balance](../../adr/20261129-model-nutrient-evidence-and-energy-balance.md).
 
 - Snapshot duplication is intentional for reproducibility.
 - Date-only imported Meals preserve `local_date`; public writes remain

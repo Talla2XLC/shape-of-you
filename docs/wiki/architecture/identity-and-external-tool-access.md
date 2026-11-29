@@ -260,7 +260,9 @@ pending consent interaction for the verified account. See
 The initial protocol scopes are `openid` and `offline_access`. Resource scopes
 are `person:read`, `weight:write`, `body-measurement:write`, `meal:write`,
 `workout:write`, `recovery:write`, `daily-context-note:write`,
-`person-timezone:write`, and `daily-recommendation-feedback:write`.
+`person-timezone:write`, `nutrition-target:write`, and
+`daily-recommendation-feedback:write`. The nutrition target scope only permits
+setting or clearing the authorized Person's daily fiber target.
 
 ### ChatGPT and MCP
 

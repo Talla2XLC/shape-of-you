@@ -33,6 +33,9 @@ See the [typed Garmin data ADR](../../adr/20261120-import-complete-useful-garmin
 - `POST /v1/nutrition/meals/:id/corrections` — append-only replacement.
 - `GET /v1/nutrition/meals/:id/history` — correction chain.
 - `GET /v1/nutrition/daily-totals?localDate=YYYY-MM-DD` — projection.
+- `GET /v1/nutrition/fiber-target` reads the Person's configured daily target.
+- `PUT /v1/nutrition/fiber-target` sets or clears `fiberTargetG`. MCP exposes
+  `get_fiber_target` and the separately scoped `set_fiber_target`.
 
 Commands contain complete item snapshots. Optional accessible `foodVersionId`
 never replaces the snapshot. Each item carries explicit amount evidence:
@@ -136,6 +139,15 @@ date instead
 of publishing a known-subset sum as the full value. Later amount or nutrition
 detail creates an append-only full-snapshot correction.
 
+Item nutrients can include `fiberG`, `alcoholG`, `carbsBasis`, and
+`caloriesSource`. Optional fields remain compatible with older commands.
+Corrections retain omitted evidence on an unchanged matched item at most once.
+Meal and daily responses expose `nutrientCoverage` for each numeric nutrient.
+`alcoholCaloriesKcal` reflects the known ethanol quantities and can be a
+known subset when coverage is incomplete. The legacy `nutritionCompleteness`
+and `incompleteMealCount` continue to refer to calories and the three macros.
+A mixed carbohydrate basis remains unknown even when a legacy sum is numeric.
+
 ## Evidence
 
 - Nutrition contracts/controller/integration tests.
@@ -150,6 +162,8 @@ detail creates an append-only full-snapshot correction.
 
 ## Decisions
 
+- [Nutrient evidence and energy balance](../../adr/20261129-model-nutrient-evidence-and-energy-balance.md).
+
 - [Incomplete fact capture and contextual Coach replies](../../adr/20261002-capture-incomplete-facts-and-use-contextual-coach-replies.md).
 
 - Responses/totals reproduce stored item snapshots; catalog revisions do not
@@ -163,7 +177,7 @@ detail creates an append-only full-snapshot correction.
 
 ## Open questions
 
-- Nutrition targets and longer-term aggregation policy for partial Meals.
+- Longer-term aggregation policy for partial Meals.
 
 ## Related material
 

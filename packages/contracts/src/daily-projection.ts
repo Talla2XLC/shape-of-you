@@ -1,3 +1,4 @@
+import { NutrientCoverageSchema, PartialNutrientValuesSchema } from "./nutrition.js";
 import { BodyCompositionObservationSchema, ConnectedDailyFitnessSummarySchema, ConnectedNutritionDaySchema } from "./connected-provider-data.js";
 import type { FromSchema } from "json-schema-to-ts";
 
@@ -16,6 +17,11 @@ const nutritionTotalsSummarySchema = {
     proteinG: { anyOf: [{ type: "number" }, { type: "null" }] },
     fatG: { anyOf: [{ type: "number" }, { type: "null" }] },
     carbsG: { anyOf: [{ type: "number" }, { type: "null" }] },
+    carbsBasis: PartialNutrientValuesSchema.properties.carbsBasis,
+    fiberG: { type: ["number", "null"] },
+    alcoholG: { type: ["number", "null"] },
+    alcoholCaloriesKcal: { type: ["number", "null"] },
+    nutrientCoverage: NutrientCoverageSchema,
     nutritionCompleteness: { enum: ["complete", "partial"] },
     incompleteMealCount: { type: "integer", minimum: 0 }
   }
@@ -88,6 +94,7 @@ export const DaySnapshotSchema = {
       properties: {
         connectedDay: ConnectedNutritionDaySchema,
         totals: nutritionTotalsSummarySchema,
+        fiberTargetG: { type: ["number", "null"] },
         meals: {
           type: "array",
           items: {
@@ -213,3 +220,53 @@ export const DailyProjectionQuerySchema = {
 } as const;
 
 export type DailyProjectionQuery = FromSchema<typeof DailyProjectionQuerySchema>;
+
+/** Uses an exclusive Person-local end date and optional dates with known unlogged intake. */
+export const RecentEnergyBalanceQuerySchema = {
+  ...DailyProjectionQuerySchema,
+  $id: "RecentEnergyBalanceQuery",
+  properties: {
+    ...DailyProjectionQuerySchema.properties,
+    incompleteIntakeDates: { type: "array", items: localDate, maxItems: 7, uniqueItems: true }
+  }
+} as const;
+
+/** Local date and incomplete intake dates supplied by the report caller. */
+export type RecentEnergyBalanceQuery = FromSchema<typeof RecentEnergyBalanceQuerySchema>;
+
+const nullableKcal = { type: ["number", "null"] } as const;
+const sevenDayCount = { type: "integer", minimum: 0, maximum: 7 } as const;
+const energyBalanceDay = {
+  type: "object",
+  additionalProperties: false,
+  required: ["localDate", "intakeKcal", "intakeCoverage", "garminTotalExpenditureKcal", "balanceKcal"],
+  properties: {
+    localDate,
+    intakeKcal: nullableKcal,
+    intakeCoverage: { enum: ["no_meals", "partial", "recorded_meals_only"] },
+    garminTotalExpenditureKcal: nullableKcal,
+    balanceKcal: nullableKcal
+  }
+} as const;
+
+/** Read-only, signed estimate over the seven previous dates, with explicit coverage counts. */
+export const RecentEnergyBalanceSchema = {
+  $id: "RecentEnergyBalance",
+  type: "object",
+  additionalProperties: false,
+  required: ["timezone", "days", "accumulatedBalanceKcal", "balanceDayCount",
+    "averageWeightKg", "weightDayCount", "previousAverageWeightKg", "previousWeightDayCount"],
+  properties: {
+    timezone,
+    days: { type: "array", items: energyBalanceDay, minItems: 7, maxItems: 7 },
+    accumulatedBalanceKcal: nullableKcal,
+    balanceDayCount: sevenDayCount,
+    averageWeightKg: { type: ["number", "null"] },
+    weightDayCount: sevenDayCount,
+    previousAverageWeightKg: { type: ["number", "null"] },
+    previousWeightDayCount: sevenDayCount
+  }
+} as const;
+
+/** Seven-day estimated balances and the coverage of both weight windows. */
+export type RecentEnergyBalance = FromSchema<typeof RecentEnergyBalanceSchema>;

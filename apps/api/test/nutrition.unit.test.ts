@@ -12,6 +12,9 @@ import {
 import {
   canAccessCatalogEntity,
   sumMealNutrition,
+  resolveNutrientEnergy,
+  nutrientCoverage,
+  ethanolCalories,
   validateFoodComposition,
   validateFoodOverlay
 } from "../src/domain/nutrition.js";
@@ -136,7 +139,10 @@ describe("Nutrition domain", () => {
       caloriesKcal: 150.333,
       proteinG: 15.333,
       fatG: 6.333,
-      carbsG: 30.333
+      carbsG: 30.333,
+      carbsBasis: null,
+      fiberG: null,
+      alcoholG: null
     });
   });
 
@@ -148,8 +154,42 @@ describe("Nutrition domain", () => {
       caloriesKcal: null,
       proteinG: null,
       fatG: 6,
-      carbsG: 25
+      carbsG: 25,
+      carbsBasis: null,
+      fiberG: null,
+      alcoholG: null
     });
+  });
+
+  it("does not present a mixed-basis sum as available carbohydrate", () => {
+    const legacy = item(100, 10, 4, 20);
+    const normalized = { nutrients: { ...legacy.nutrients, carbsBasis: "available" as const } };
+    expect(sumMealNutrition([normalized, legacy])).toMatchObject({ carbsG: 40, carbsBasis: null });
+    expect(sumMealNutrition([normalized])).toMatchObject({ carbsG: 20, carbsBasis: "available" });
+  });
+
+  it("normalizes fiber-inclusive carbohydrates and estimates only from compatible known nutrients", () => {
+    const input = { caloriesKcal: null, proteinG: 10, fatG: 5, carbsG: 20,
+      fiberG: 5, alcoholG: 3, carbsBasis: "total_including_fiber" } as const;
+    expect(resolveNutrientEnergy(input)).toMatchObject({
+      carbsG: 15, carbsBasis: "available", caloriesKcal: 176, caloriesSource: "calculated"
+    });
+    expect(resolveNutrientEnergy({ ...input, caloriesKcal: 0, caloriesSource: "declared" })).toMatchObject({
+      carbsG: 15, caloriesKcal: 0, caloriesSource: "declared"
+    });
+    expect(resolveNutrientEnergy({ ...input, alcoholG: null }).caloriesKcal).toBeNull();
+    expect(resolveNutrientEnergy({ ...input, carbsBasis: null }).caloriesKcal).toBeNull();
+    expect(resolveNutrientEnergy({ ...input, carbsBasis: "available_with_polyols" }).caloriesKcal).toBeNull();
+    expect(resolveNutrientEnergy({ ...input, alcoholG: 0 }).caloriesKcal).toBe(155);
+    expect(() => resolveNutrientEnergy({ ...input, fiberG: 21 })).toThrow("Total carbohydrate");
+  });
+
+  it("exposes independent coverage and calories from known ethanol", () => {
+    expect(nutrientCoverage(2, {
+      caloriesKcal: 2, proteinG: 2, fatG: 0, carbsG: 2, fiberG: 1, alcoholG: 0
+    })).toMatchObject({ caloriesKcal: "complete", fatG: "unknown", fiberG: "partial", alcoholG: "unknown" });
+    expect(ethanolCalories(9)).toBe(63);
+    expect(ethanolCalories(null)).toBeNull();
   });
 
   it("rejects duplicate IngredientVersion references", () => {

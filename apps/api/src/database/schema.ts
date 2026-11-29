@@ -431,18 +431,33 @@ function trainingProgramVersionOwnershipColumns(): [
   ];
 }
 
+/** Carb evidence basis retained on immutable nutrition snapshots. */
+export const nutritionCarbsBasis = pgEnum("nutrition_carbs_basis", ["available", "total_including_fiber", "available_with_polyols"]);
+/** Source of saved or derived energy values. */
+export const nutritionCaloriesSource = pgEnum("nutrition_calories_source", ["declared", "estimated", "calculated"]);
+
+function extendedNutrientColumns() {
+  return {
+    fiberG: numeric("fiber_g", { precision: 12, scale: 3 }),
+    alcoholG: numeric("alcohol_g", { precision: 12, scale: 3 }),
+    carbsBasis: nutritionCarbsBasis("carbs_basis"),
+    caloriesSource: nutritionCaloriesSource("calories_source")
+  };
+}
+
 export const persons = pgTable("persons", {
   id: uuid("id").defaultRandom().primaryKey(),
   kind: personKind("kind").default("real").notNull(),
   status: personStatus("status").default("active").notNull(),
   timezone: varchar("timezone", { length: 64 }),
+  fiberTargetG: numeric("fiber_target_g", { precision: 8, scale: 3 }),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull()
-});
+}, (table) => [check("persons_fiber_target_range", sql`${table.fiberTargetG} > 0 AND ${table.fiberTargetG} <= 1000`)]);
 
 /** Person-owned pointer to one externally hosted assistant conversation. */
 export const chatAssistantConversationBindings = pgTable(
@@ -1367,6 +1382,7 @@ export const nutritionIngredientVersions = pgTable(
     proteinG: numeric("protein_g", { precision: 12, scale: 3 }).notNull(),
     fatG: numeric("fat_g", { precision: 12, scale: 3 }).notNull(),
     carbsG: numeric("carbs_g", { precision: 12, scale: 3 }).notNull(),
+    ...extendedNutrientColumns(),
     sourceRecordId: uuid("source_record_id"),
     createdAt: timestamp("created_at", {
       withTimezone: true,
@@ -1376,6 +1392,7 @@ export const nutritionIngredientVersions = pgTable(
       .notNull()
   },
   (table) => [
+    check("ingredient_version_extra_nutrient_range", sql`${table.fiberG} BETWEEN 0 AND 10000 AND ${table.alcoholG} BETWEEN 0 AND 10000`),
     foreignKey({
       name: "nutrition_ingredient_version_item_fk",
       columns: [table.ingredientId],
@@ -1461,6 +1478,7 @@ export const nutritionFoodVersions = pgTable(
     proteinG: numeric("protein_g", { precision: 12, scale: 3 }).notNull(),
     fatG: numeric("fat_g", { precision: 12, scale: 3 }).notNull(),
     carbsG: numeric("carbs_g", { precision: 12, scale: 3 }).notNull(),
+    ...extendedNutrientColumns(),
     brandVersionId: uuid("brand_version_id"),
     sourceRecordId: uuid("source_record_id"),
     createdAt: timestamp("created_at", {
@@ -1471,6 +1489,7 @@ export const nutritionFoodVersions = pgTable(
       .notNull()
   },
   (table) => [
+    check("food_version_extra_nutrient_range", sql`${table.fiberG} BETWEEN 0 AND 10000 AND ${table.alcoholG} BETWEEN 0 AND 10000`),
     foreignKey({
       name: "nutrition_food_version_food_fk",
       columns: [table.foodId],
@@ -1697,9 +1716,11 @@ export const mealItems = pgTable(
     }),
     proteinG: numeric("protein_g", { precision: 12, scale: 3 }),
     fatG: numeric("fat_g", { precision: 12, scale: 3 }),
-    carbsG: numeric("carbs_g", { precision: 12, scale: 3 })
+    carbsG: numeric("carbs_g", { precision: 12, scale: 3 }),
+    ...extendedNutrientColumns()
   },
   (table) => [
+    check("meal_item_extra_nutrient_range", sql`${table.fiberG} BETWEEN 0 AND 10000 AND ${table.alcoholG} BETWEEN 0 AND 10000`),
     foreignKey({
       name: "meal_item_meal_fk",
       columns: [table.mealId],

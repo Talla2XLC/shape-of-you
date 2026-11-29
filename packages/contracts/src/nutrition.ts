@@ -43,11 +43,19 @@ export const NutritionUnitSchema = {
   enum: ["g", "ml", "serving", "piece"]
 } as const;
 
+const extendedNutrientProperties = {
+  fiberG: { type: ["number", "null"], minimum: 0, maximum: 10000, multipleOf: 0.001 },
+  alcoholG: { type: ["number", "null"], minimum: 0, maximum: 10000, multipleOf: 0.001 },
+  carbsBasis: { enum: ["available", "total_including_fiber", "available_with_polyols", null] },
+  caloriesSource: { enum: ["declared", "estimated", "calculated", null] }
+} as const;
+
 export const NutrientValuesSchema = {
   type: "object",
   additionalProperties: false,
   required: ["caloriesKcal", "proteinG", "fatG", "carbsG"],
   properties: {
+    ...extendedNutrientProperties,
     caloriesKcal: {
       type: "number",
       minimum: 0,
@@ -83,6 +91,7 @@ export const PartialNutrientValuesSchema = {
   additionalProperties: false,
   required: ["caloriesKcal", "proteinG", "fatG", "carbsG"],
   properties: {
+    ...extendedNutrientProperties,
     caloriesKcal: { type: ["number", "null"], minimum: 0, maximum: 100000, multipleOf: 0.001 },
     proteinG: { type: ["number", "null"], minimum: 0, maximum: 10000, multipleOf: 0.001 },
     fatG: { type: ["number", "null"], minimum: 0, maximum: 10000, multipleOf: 0.001 },
@@ -93,10 +102,55 @@ export const PartialNutrientValuesSchema = {
 /** Nutrients read from historical evidence; null means unknown, never zero. */
 export type PartialNutrientValues = FromSchema<typeof PartialNutrientValuesSchema>;
 
+const aggregateNutrientNumber = { type: ["number", "null"], minimum: 0 } as const;
+
+/** Totals span independently valid portions and may exceed any one portion's bounds. */
+export const NutrientTotalsSchema = {
+  ...PartialNutrientValuesSchema,
+  properties: {
+    caloriesKcal: aggregateNutrientNumber,
+    proteinG: aggregateNutrientNumber,
+    fatG: aggregateNutrientNumber,
+    carbsG: aggregateNutrientNumber,
+    fiberG: aggregateNutrientNumber,
+    alcoholG: aggregateNutrientNumber,
+    carbsBasis: extendedNutrientProperties.carbsBasis
+  }
+} as const;
+
 export const NutritionCompletenessSchema = {
   type: "string",
   enum: ["complete", "partial"]
 } as const;
+
+/** Catalog writes may omit a declared energy value by explicitly providing null for calculation. */
+const catalogNutrientInputSchema = {
+  ...NutrientValuesSchema,
+  properties: {
+    ...NutrientValuesSchema.properties,
+    caloriesKcal: PartialNutrientValuesSchema.properties.caloriesKcal
+  }
+} as const;
+
+const nutrientCoverageState = { enum: ["complete", "partial", "unknown"] } as const;
+
+/** Describes coverage among recorded items independently for each numeric nutrient. */
+export const NutrientCoverageSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["caloriesKcal", "proteinG", "fatG", "carbsG", "fiberG", "alcoholG"],
+  properties: {
+    caloriesKcal: nutrientCoverageState,
+    proteinG: nutrientCoverageState,
+    fatG: nutrientCoverageState,
+    carbsG: nutrientCoverageState,
+    fiberG: nutrientCoverageState,
+    alcoholG: nutrientCoverageState
+  }
+} as const;
+
+/** Coverage state for the six recorded numeric nutrients. */
+export type NutrientCoverage = FromSchema<typeof NutrientCoverageSchema>;
 
 const catalogIdentityProperties = {
   id: { type: "string", format: "uuid" },
@@ -242,7 +296,7 @@ const ingredientVersionInputProperties = {
     multipleOf: 0.001
   },
   referenceUnit: NutritionUnitSchema,
-  nutrients: NutrientValuesSchema
+  nutrients: catalogNutrientInputSchema
 } as const;
 
 export const CreateIngredientSchema = {
@@ -390,7 +444,7 @@ const foodVersionInputProperties = {
     multipleOf: 0.001
   },
   referenceUnit: NutritionUnitSchema,
-  nutrients: NutrientValuesSchema,
+  nutrients: catalogNutrientInputSchema,
   brandVersionId: nullableUuidSchema,
   composition: {
     type: "array",
@@ -726,8 +780,10 @@ export const MealSchema = {
       maxItems: 100,
       items: MealItemSchema
     },
-    totals: PartialNutrientValuesSchema,
+    totals: NutrientTotalsSchema,
     nutritionCompleteness: NutritionCompletenessSchema,
+    nutrientCoverage: NutrientCoverageSchema,
+    alcoholCaloriesKcal: { type: ["number", "null"], minimum: 0 },
     sourceReference: SourceReferenceSchema,
     dedupeKey: { type: "string", minLength: 1, maxLength: 256 },
     confidence: nullableConfidenceSchema,
@@ -876,8 +932,10 @@ export const DailyNutritionTotalsSchema = {
     personId: { type: "string", format: "uuid" },
     localDate: { type: "string", format: "date" },
     mealCount: { type: "integer", minimum: 0 },
-    totals: PartialNutrientValuesSchema,
+    totals: NutrientTotalsSchema,
     nutritionCompleteness: NutritionCompletenessSchema,
+    nutrientCoverage: NutrientCoverageSchema,
+    alcoholCaloriesKcal: { type: ["number", "null"], minimum: 0 },
     incompleteMealCount: { type: "integer", minimum: 0 }
   }
 } as const;
@@ -886,3 +944,18 @@ export const DailyNutritionTotalsSchema = {
 export type DailyNutritionTotals = FromSchema<
   typeof DailyNutritionTotalsSchema
 >;
+
+
+/** Person-owned daily fiber target; null clears or indicates an unset preference. */
+export const FiberTargetSchema = {
+  $id: "FiberTarget",
+  type: "object",
+  additionalProperties: false,
+  required: ["fiberTargetG"],
+  properties: {
+    fiberTargetG: { type: ["number", "null"], exclusiveMinimum: 0, maximum: 1000, multipleOf: 0.001 }
+  }
+} as const;
+
+/** Daily fiber goal of the active Person, if configured. */
+export type FiberTarget = FromSchema<typeof FiberTargetSchema>;

@@ -1015,8 +1015,13 @@ describe("API migration chain", () => {
         quantity: string;
         unit: string;
         calories_kcal: string;
+        carbs_g: string;
+        fiber_g: string | null;
+        alcohol_g: string | null;
+        carbs_basis: string | null;
       }>(
-        `select amount_kind, quantity::text, unit::text, calories_kcal::text
+        `select amount_kind, quantity::text, unit::text, calories_kcal::text,
+                carbs_g::text, fiber_g::text, alcohol_g::text, carbs_basis::text
            from meal_items where meal_id = $1`,
         [mealId]
       );
@@ -1024,7 +1029,11 @@ describe("API migration chain", () => {
         amount_kind: "quantified",
         quantity: "250.000",
         unit: "g",
-        calories_kcal: "300.000"
+        calories_kcal: "300.000",
+        carbs_g: "30.000",
+        fiber_g: null,
+        alcohol_g: null,
+        carbs_basis: null
       });
       await expect(
         verification.query(

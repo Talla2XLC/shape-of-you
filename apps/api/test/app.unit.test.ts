@@ -185,6 +185,8 @@ const physicalGoalStore: PhysicalGoalStore = {
 };
 
 const nutritionStore: NutritionStore = {
+  getFiberTarget: async () => null,
+  setFiberTarget: async (_personId, target) => target,
   createBrand: unreachable,
   appendBrandVersion: unreachable,
   findBrand: unreachable,

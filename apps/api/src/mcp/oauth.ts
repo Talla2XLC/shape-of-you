@@ -12,6 +12,7 @@ export const MCP_READ_SCOPE = "person:read";
 export const MCP_WEIGHT_WRITE_SCOPE = "weight:write";
 export const MCP_BODY_MEASUREMENT_WRITE_SCOPE = "body-measurement:write";
 export const MCP_MEAL_WRITE_SCOPE = "meal:write";
+export const MCP_NUTRITION_TARGET_WRITE_SCOPE = "nutrition-target:write";
 export const MCP_WORKOUT_WRITE_SCOPE = "workout:write";
 export const MCP_RECOVERY_WRITE_SCOPE = "recovery:write";
 export const MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE = "daily-context-note:write";

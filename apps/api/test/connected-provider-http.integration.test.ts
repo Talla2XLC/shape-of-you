@@ -1,4 +1,5 @@
 import { TrainingRepository } from "../src/storage/training-repository.js";
+import { NutritionRepository } from "../src/storage/nutrition-repository.js";
 import { TrainingService } from "../src/training/training.service.js";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -47,6 +48,14 @@ describe("connected provider public reads", () => {
     await repo.importFitnessDay(connection, day);
     await repo.importNutritionDay(connection, day);
     await repo.importBodyMeasurement(connection, { identity: "body", localDate, timezone: "Europe/Belgrade", measuredAt: null, weightKg: null, composition: { bodyFatPercent: 18, bodyWaterPercent: null, muscleMassKg: null, boneMassKg: null, bmi: 23 } });
+    await new NutritionRepository(db).createMeal(personId, {
+      occurredAt: "2026-11-21T12:00:00Z", timezone: "Europe/Belgrade", kind: "lunch",
+      sourceReference: { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null },
+      dedupeKey: "synthetic-energy-balance",
+      items: [{ foodVersionId: null, label: "Synthetic lunch", amountKind: "quantified", quantity: 1, unit: "serving",
+        amountDescription: null, estimateMethod: null, amountConfidence: null,
+        nutrients: { caloriesKcal: 800, proteinG: 42, fatG: 35, carbsG: 75, fiberG: 6, alcoholG: 0, carbsBasis: "available" } }]
+    });
     for (const owner of [personId, other]) {
       const app = await buildApp({ config: loadConfig({ NODE_ENV: "test", LOG_LEVEL: "silent", PERSON_CONTEXT_MODE: "synthetic", SYNTHETIC_PERSON_ID: owner, DATABASE_URL: url }), database: db, recoveryErasureWorkerEnabled: false });
       try {
@@ -58,11 +67,25 @@ describe("connected provider public reads", () => {
         expect(nutrition.statusCode, nutrition.body).toBe(200);
         const body = await http.inject({ method: "GET", url: `/v1/connected-data/body-composition?fromDate=${localDate}` });
         expect(body.statusCode, body.body).toBe(200);
+        const energyUri = "/v1/energy-balance?localDate=2026-11-22&timezone=Europe%2FBelgrade";
+        const energy = await http.inject({ method: "GET", url: energyUri });
+        expect(energy.statusCode, energy.body).toBe(200);
         if (owner === other) {
+          expect(energy.json().days.at(-1)).toMatchObject({
+            intakeKcal: null, garminTotalExpenditureKcal: null, balanceKcal: null
+          });
           expect(fitness.json()).toEqual({ items: [] });
           expect(nutrition.json()).toEqual({ item: null });
           expect(body.json()).toEqual({ items: [] });
         } else {
+          expect(energy.json().days.at(-1)).toMatchObject({
+            intakeKcal: 800, garminTotalExpenditureKcal: 2000, balanceKcal: -1200
+          });
+          const partial = await http.inject({ method: "GET", url: energyUri + "&incompleteIntakeDates=" + localDate });
+          expect(partial.statusCode, partial.body).toBe(200);
+          expect(partial.json().days.at(-1)).toMatchObject({
+            intakeKcal: 800, intakeCoverage: "partial", balanceKcal: null
+          });
           const context = await app.get(TrainingService).getTrainingContext({ localDate, historyLimit: 20 });
           expect(context.connectedDailyFitness).toHaveLength(1);
           expect(context.recentExternalActivities[0]).toMatchObject({ trainingLoad: null, providerExerciseLoad: 37, providerExerciseLoadBasis: "garmin_activity_training_load_v1", trainingStressScore: 24, caloriesKcal: 200, intensityFactor: 0.8 });
@@ -71,7 +94,7 @@ describe("connected provider public reads", () => {
           expect(body.json().items[0]).toMatchObject({ measuredAt: null, values: { bodyFatPercent: 18 } });
           const projection = await http.inject({ method: "GET", url: `/v1/day-projections?localDate=${localDate}&timezone=Europe%2FBelgrade` });
           expect(projection.statusCode, projection.body).toBe(200);
-          expect(projection.json().snapshot.nutrition).toMatchObject({ totals: { mealCount: 0, caloriesKcal: 0 }, connectedDay: { values: { consumedCaloriesKcal: 700 } } });
+          expect(projection.json().snapshot.nutrition).toMatchObject({ totals: { mealCount: 1, caloriesKcal: 800, fiberG: 6, alcoholG: 0, carbsBasis: "available" }, connectedDay: { values: { consumedCaloriesKcal: 700 } } });
           expect(projection.json().snapshot.training.connectedDailyFitness).toHaveLength(1);
           expect(projection.json().snapshot.physical.bodyCompositionObservations).toHaveLength(1);
         }

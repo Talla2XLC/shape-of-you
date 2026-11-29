@@ -5,6 +5,7 @@ import {
   Inject,
   Param,
   Post,
+  Put,
   Query,
   Res,
   UseInterceptors
@@ -13,6 +14,8 @@ import type { FastifyReply } from "fastify";
 
 import {
   CorrectMealSchema,
+  FiberTargetSchema,
+  type FiberTarget,
   CreateMealSchema,
   DailyNutritionTotalsQuerySchema,
   DailyNutritionTotalsSchema,
@@ -113,6 +116,22 @@ export class MealController {
     params: MealIdParams
   ): Promise<MealHistory> {
     return this.service.mealHistory(params.id);
+  }
+
+  /** Reads the authorized Person's configured daily fiber target. */
+  @Get("fiber-target")
+  @UseInterceptors(new JsonSchemaResponseInterceptor(FiberTargetSchema))
+  public getFiberTarget(): Promise<FiberTarget> {
+    return this.service.getFiberTarget();
+  }
+
+  /** Sets or clears the authorized Person's daily fiber target. */
+  @Put("fiber-target")
+  @UseInterceptors(new JsonSchemaResponseInterceptor(FiberTargetSchema))
+  public setFiberTarget(
+    @Body(new JsonSchemaPipe<FiberTarget>(FiberTargetSchema)) input: FiberTarget
+  ): Promise<FiberTarget> {
+    return this.service.setFiberTarget(input);
   }
 
   /** Calculates totals from current Meal snapshots for one local date. */

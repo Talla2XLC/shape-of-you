@@ -32,7 +32,8 @@ import type {
   MealList,
   NutrientValues,
   PartialNutrientValues,
-  UpsertFoodOverlay
+  UpsertFoodOverlay,
+  MealItemInput
 } from "@shape-of-you/contracts";
 
 import type { DatabaseContext } from "../database/context.js";
@@ -47,6 +48,7 @@ import {
   nutritionFoodVersionIngredients,
   nutritionFoodVersions,
   nutritionIngredients,
+  persons,
   nutritionIngredientVersions,
   sourceReferences,
   type MealItemRow,
@@ -67,12 +69,17 @@ import {
 } from "../domain/cursor.js";
 import {
   canAccessCatalogEntity,
+  ethanolCalories,
+  nutrientCoverage,
+  resolveNutrientEnergy,
+  sumMealNutrition,
   validateFoodComposition,
   validateFoodOverlay
 } from "../domain/nutrition.js";
 import { deriveLocalDate } from "../domain/weight-measurement.js";
 import {
   ConflictError,
+  DomainValidationError,
   NotFoundError
 } from "../domain/errors.js";
 import { toSourceReference } from "../domain/source-reference.js";
@@ -151,6 +158,8 @@ export interface NutritionStore {
     personId: string,
     id: string
   ): Promise<MealHistory | null>;
+  getFiberTarget(personId: string): Promise<number | null>;
+  setFiberTarget(personId: string, fiberTargetG: number | null): Promise<number | null>;
   dailyTotals(
     personId: string,
     localDate: string
@@ -164,13 +173,12 @@ function catalogOwner(
   return visibility === "private" ? personId : null;
 }
 
-function nutrientsFromRow(row: {
-  readonly caloriesKcal: string;
-  readonly proteinG: string;
-  readonly fatG: string;
-  readonly carbsG: string;
-}): NutrientValues {
+type NutrientColumns = Pick<MealItemRow, "caloriesKcal" | "proteinG" | "fatG" | "carbsG" |
+  "fiberG" | "alcoholG" | "carbsBasis" | "caloriesSource">;
+
+function nutrientsFromRow(row: NutritionFoodVersionRow | NutritionIngredientVersionRow): NutrientValues {
   return {
+    ...partialNutrientsFromRow(row),
     caloriesKcal: Number(row.caloriesKcal),
     proteinG: Number(row.proteinG),
     fatG: Number(row.fatG),
@@ -178,58 +186,70 @@ function nutrientsFromRow(row: {
   };
 }
 
-function nutrientsToRow(nutrients: NutrientValues): {
-  readonly caloriesKcal: string;
-  readonly proteinG: string;
-  readonly fatG: string;
-  readonly carbsG: string;
-} {
+function nutrientsToRow(input: CreateFood["nutrients"]) {
+  const row = partialNutrientsToRow(input);
+  if (row.caloriesKcal === null) throw new DomainValidationError("Catalog calories require a value or complete calculation inputs");
   return {
-    caloriesKcal: nutrients.caloriesKcal.toFixed(3),
-    proteinG: nutrients.proteinG.toFixed(3),
-    fatG: nutrients.fatG.toFixed(3),
-    carbsG: nutrients.carbsG.toFixed(3)
+    ...row,
+    caloriesKcal: row.caloriesKcal,
+    proteinG: input.proteinG.toFixed(3),
+    fatG: input.fatG.toFixed(3),
+    carbsG: row.carbsG!
   };
 }
 
-function partialNutrientsFromRow(row: {
-  readonly caloriesKcal: string | null;
-  readonly proteinG: string | null;
-  readonly fatG: string | null;
-  readonly carbsG: string | null;
-}): PartialNutrientValues {
+function partialNutrientsFromRow(row: NutrientColumns): PartialNutrientValues {
+  const number = (value: string | null) => value === null ? null : Number(value);
   return {
-    caloriesKcal: row.caloriesKcal === null ? null : Number(row.caloriesKcal),
-    proteinG: row.proteinG === null ? null : Number(row.proteinG),
-    fatG: row.fatG === null ? null : Number(row.fatG),
-    carbsG: row.carbsG === null ? null : Number(row.carbsG)
+    caloriesKcal: number(row.caloriesKcal),
+    proteinG: number(row.proteinG),
+    fatG: number(row.fatG),
+    carbsG: number(row.carbsG),
+    fiberG: number(row.fiberG),
+    alcoholG: number(row.alcoholG),
+    carbsBasis: row.carbsBasis,
+    caloriesSource: row.caloriesSource
   };
 }
 
-function partialNutrientsToRow(nutrients: PartialNutrientValues): {
-  readonly caloriesKcal: string | null;
-  readonly proteinG: string | null;
-  readonly fatG: string | null;
-  readonly carbsG: string | null;
-} {
+function partialNutrientsToRow(input: PartialNutrientValues): NutrientColumns {
+  const nutrients = resolveNutrientEnergy(input);
+  const decimal = (value: number | null | undefined) => value == null ? null : value.toFixed(3);
   return {
-    caloriesKcal: nutrients.caloriesKcal === null ? null : nutrients.caloriesKcal.toFixed(3),
-    proteinG: nutrients.proteinG === null ? null : nutrients.proteinG.toFixed(3),
-    fatG: nutrients.fatG === null ? null : nutrients.fatG.toFixed(3),
-    carbsG: nutrients.carbsG === null ? null : nutrients.carbsG.toFixed(3)
+    caloriesKcal: decimal(nutrients.caloriesKcal),
+    proteinG: decimal(nutrients.proteinG),
+    fatG: decimal(nutrients.fatG),
+    carbsG: decimal(nutrients.carbsG),
+    fiberG: decimal(nutrients.fiberG),
+    alcoholG: decimal(nutrients.alcoholG),
+    carbsBasis: nutrients.carbsBasis ?? null,
+    caloriesSource: nutrients.caloriesSource ?? null
   };
 }
 
-function partialTotals(values: readonly PartialNutrientValues[]): PartialNutrientValues {
-  const total = (key: keyof PartialNutrientValues): number | null =>
-    values.some((value) => value[key] === null)
-      ? null
-      : values.reduce((sum, value) => sum + (value[key] ?? 0), 0);
+function matchesPortion(item: MealItemInput, stored: MealItemRow): boolean {
+  return item.foodVersionId === stored.foodVersionId && item.label === stored.label &&
+    item.amountKind === stored.amountKind && item.unit === stored.unit &&
+    item.amountDescription === stored.amountDescription &&
+    item.quantity === (stored.quantity === null ? null : Number(stored.quantity));
+}
+
+function preserveUnchangedNutrientEvidence(item: MealItemInput, stored: MealItemRow | undefined): MealItemInput {
+  if (!stored) return item;
+
+  const previous = partialNutrientsFromRow(stored);
+  const supplied = item.nutrients;
   return {
-    caloriesKcal: total("caloriesKcal"),
-    proteinG: total("proteinG"),
-    fatG: total("fatG"),
-    carbsG: total("carbsG")
+    ...item,
+    nutrients: {
+      ...supplied,
+      fiberG: supplied.fiberG === undefined ? previous.fiberG ?? null : supplied.fiberG,
+      alcoholG: supplied.alcoholG === undefined ? previous.alcoholG ?? null : supplied.alcoholG,
+      carbsBasis: supplied.carbsBasis === undefined && supplied.carbsG === previous.carbsG
+        ? stored.carbsBasis : supplied.carbsBasis ?? null,
+      caloriesSource: supplied.caloriesSource === undefined && supplied.caloriesKcal === previous.caloriesKcal
+        ? stored.caloriesSource : supplied.caloriesSource ?? null
+    }
   };
 }
 
@@ -347,8 +367,18 @@ function serializeMeal(
       item.amountConfidence === null ? null : Number(item.amountConfidence),
     nutrients: partialNutrientsFromRow(item)
   }));
-  const totals = partialTotals(publicItems.map(({ nutrients }) => nutrients));
-  const nutritionCompleteness = Object.values(totals).every((value) => value !== null)
+  const totals = sumMealNutrition(publicItems);
+  const numericCount = (key: keyof PartialNutrientValues) =>
+    publicItems.filter(({ nutrients }) => nutrients[key] != null).length;
+  const coverage = nutrientCoverage(publicItems.length, {
+    caloriesKcal: numericCount("caloriesKcal"),
+    proteinG: numericCount("proteinG"),
+    fatG: numericCount("fatG"),
+    carbsG: numericCount("carbsG"),
+    fiberG: numericCount("fiberG"),
+    alcoholG: numericCount("alcoholG")
+  });
+  const nutritionCompleteness = [totals.caloriesKcal, totals.proteinG, totals.fatG, totals.carbsG].every((value) => value !== null)
     ? "complete" as const
     : "partial" as const;
   return {
@@ -365,6 +395,9 @@ function serializeMeal(
     items: publicItems,
     totals,
     nutritionCompleteness,
+    nutrientCoverage: coverage,
+    alcoholCaloriesKcal: ethanolCalories(coverage.alcoholG === "unknown" ? null :
+      publicItems.reduce((sum, item) => sum + (item.nutrients.alcoholG ?? 0), 0)),
     sourceReference: toSourceReference(sourceReference),
     dedupeKey: meal.dedupeKey,
     confidence:
@@ -1203,11 +1236,27 @@ export class NutritionRepository implements NutritionStore {
         personId,
         input.sourceReference
       );
+      const existingItems = await transaction.query.mealItems.findMany({
+        where: eq(mealItems.mealId, id),
+        orderBy: [mealItems.position]
+      });
+      const matchedPositions = new Set<number>();
+      const replacement = {
+        ...input,
+        items: input.items.map((item, index) => {
+          const candidates = existingItems.filter(stored =>
+            !matchedPositions.has(stored.position) && matchesPortion(item, stored));
+          const match = candidates.find(stored => stored.position === index + 1) ??
+            (candidates.length === 1 ? candidates[0] : undefined);
+          if (match) matchedPositions.add(match.position);
+          return preserveUnchangedNutrientEvidence(item, match);
+        })
+      };
       const meal = await this.insertMeal(
         transaction,
         personId,
         sourceReference.row.id,
-        input,
+        replacement,
         { id, reason: input.reason }
       );
       if (meal) {
@@ -1444,6 +1493,23 @@ export class NutritionRepository implements NutritionStore {
     });
   }
 
+  /** Reads the person-specific fiber target, if configured. */
+  public async getFiberTarget(personId: string): Promise<number | null> {
+    const row = await this.database.db.query.persons.findFirst({ where: eq(persons.id, personId) });
+    if (!row) throw new NotFoundError("Person was not found");
+    return row.fiberTargetG === null ? null : Number(row.fiberTargetG);
+  }
+
+  /** Sets or clears the fiber target through the authorized Person boundary. */
+  public async setFiberTarget(personId: string, fiberTargetG: number | null): Promise<number | null> {
+    const [row] = await this.database.db.update(persons)
+      .set({ fiberTargetG: fiberTargetG === null ? null : fiberTargetG.toFixed(3), updatedAt: new Date() })
+      .where(eq(persons.id, personId))
+      .returning({ fiberTargetG: persons.fiberTargetG });
+    if (!row) throw new NotFoundError("Person was not found");
+    return row.fiberTargetG === null ? null : Number(row.fiberTargetG);
+  }
+
   public dailyTotals(
     personId: string,
     localDate: string
@@ -1458,6 +1524,23 @@ export class NutritionRepository implements NutritionStore {
           proteinG: sql<string | null>`case when count(${mealItems.id}) = 0 then '0' when count(${mealItems.proteinG}) = count(${mealItems.id}) then sum(${mealItems.proteinG})::text else null end`,
           fatG: sql<string | null>`case when count(${mealItems.id}) = 0 then '0' when count(${mealItems.fatG}) = count(${mealItems.id}) then sum(${mealItems.fatG})::text else null end`,
           carbsG: sql<string | null>`case when count(${mealItems.id}) = 0 then '0' when count(${mealItems.carbsG}) = count(${mealItems.id}) then sum(${mealItems.carbsG})::text else null end`,
+          carbsBasis: sql<NutrientColumns["carbsBasis"]>`case
+            when count(${mealItems.carbsG}) <> count(${mealItems.id}) then null
+            when bool_and(coalesce(${mealItems.carbsBasis} in ('available', 'available_with_polyols'), false))
+              then case when bool_or(${mealItems.carbsBasis} = 'available_with_polyols')
+                then 'available_with_polyols' else 'available' end
+            when bool_and(coalesce(${mealItems.carbsBasis} = 'total_including_fiber', false))
+              then 'total_including_fiber'
+            else null end`,
+          fiberG: sql<string | null>`case when count(${mealItems.fiberG}) = count(${mealItems.id}) then sum(${mealItems.fiberG})::text end`,
+          alcoholG: sql<string | null>`case when count(${mealItems.alcoholG}) = count(${mealItems.id}) then sum(${mealItems.alcoholG})::text end`,
+          knownAlcoholG: sql<string | null>`sum(${mealItems.alcoholG})::text`,
+          knownCalories: sql<string>`count(${mealItems.caloriesKcal})::text`,
+          knownProtein: sql<string>`count(${mealItems.proteinG})::text`,
+          knownFat: sql<string>`count(${mealItems.fatG})::text`,
+          knownCarbs: sql<string>`count(${mealItems.carbsG})::text`,
+          knownFiber: sql<string>`count(${mealItems.fiberG})::text`,
+          knownAlcohol: sql<string>`count(${mealItems.alcoholG})::text`,
           incompleteMealCount: sql<string>`count(distinct ${meals.id}) filter (where ${mealItems.caloriesKcal} is null or ${mealItems.proteinG} is null or ${mealItems.fatG} is null or ${mealItems.carbsG} is null)::text`
         })
         .from(meals)
@@ -1483,8 +1566,20 @@ export class NutritionRepository implements NutritionStore {
           caloriesKcal: row?.caloriesKcal === null ? null : Number(row?.caloriesKcal ?? 0),
           proteinG: row?.proteinG === null ? null : Number(row?.proteinG ?? 0),
           fatG: row?.fatG === null ? null : Number(row?.fatG ?? 0),
-          carbsG: row?.carbsG === null ? null : Number(row?.carbsG ?? 0)
+          carbsG: row?.carbsG === null ? null : Number(row?.carbsG ?? 0),
+          carbsBasis: row?.carbsBasis ?? null,
+          fiberG: row?.fiberG == null ? null : Number(row.fiberG),
+          alcoholG: row?.alcoholG == null ? null : Number(row.alcoholG)
         },
+        nutrientCoverage: nutrientCoverage(Number(row?.itemCount ?? 0), {
+          caloriesKcal: Number(row?.knownCalories ?? 0),
+          proteinG: Number(row?.knownProtein ?? 0),
+          fatG: Number(row?.knownFat ?? 0),
+          carbsG: Number(row?.knownCarbs ?? 0),
+          fiberG: Number(row?.knownFiber ?? 0),
+          alcoholG: Number(row?.knownAlcohol ?? 0)
+        }),
+        alcoholCaloriesKcal: ethanolCalories(row?.knownAlcoholG == null ? null : Number(row.knownAlcoholG)),
         nutritionCompleteness: Number(row?.incompleteMealCount ?? 0) > 0 ? "partial" : "complete",
         incompleteMealCount: Number(row?.incompleteMealCount ?? 0)
       };

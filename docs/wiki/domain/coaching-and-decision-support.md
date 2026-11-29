@@ -495,6 +495,18 @@ or accepted program changes, including after `complete_today`; cadence and
 completion do not impose backend permission. Exact A/B identity and linked
 occurrences remain factual, and missing values remain unknown.
 
+For a full morning report, Coach presents weight and trend, sleep, HRV, resting
+heart rate, Body Battery, recent energy balance, and then nutrition and
+training guidance. `get_recent_energy_balance` and `GET /v1/energy-balance`
+read the seven calendar days preceding the supplied Person-local date.
+Each day compares saved Meal intake with the Garmin daily total and reports
+coverage. Callers can flag known unlogged intake with `incompleteIntakeDates`.
+That day retains visible documented intake and has no balance. Weekly totals
+show how many days contributed. The two seven-day weight averages report
+their measured-day counts. Coach qualifies Garmin expenditure and logged
+intake as estimates of the person's full energy balance.
+See the [nutrient evidence and energy balance ADR](../../adr/20261129-model-nutrient-evidence-and-energy-balance.md).
+
 ## Evidence
 
 - Coaching schema/contracts/integration tests.
