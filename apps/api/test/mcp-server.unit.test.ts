@@ -1008,7 +1008,7 @@ describe("MCP HTTP adapter", () => {
       .mockResolvedValueOnce({
         status: "absent",
         program: null,
-        recentSessions: { items: [{ id: "historical-session", exercises: [] }] },
+        recentSessions: { items: [{ id: "historical-session", completionState: "completed", exercises: [] }] },
         recentExternalActivities: [{
           id: "00000000-0000-4000-8000-000000000403",
           occurredAt: "2026-09-13T06:00:00.000Z",
@@ -1811,7 +1811,10 @@ describe("MCP HTTP adapter", () => {
       expect(createWorkoutSession.mock.lastCall![0]).toMatchObject({ occurredAt: null,
         exercises: [{ exerciseVersionId: null, sets: [{ weightKg: 60, reps: 10, rir: null }] }, { exerciseVersionId: null, loadBasis: null, sets: [] }] });
       expect(await v2call("list_workout_sessions_v2", { localDate: "2026-10-02" })).toMatchObject({ structuredContent: { items: [currentV2] } });
-      expect(await v2call("list_workout_sessions", { localDate: "2026-10-02" })).toMatchObject({ isError: true });
+      const legacyHistory = await v2call("list_workout_sessions", { localDate: "2026-10-02" });
+      expect(legacyHistory.isError).not.toBe(true);
+      expect(legacyHistory.structuredContent).toEqual({ items: [] });
+      expect(legacyHistory.content[0].text).toContain(JSON.stringify({ items: [currentV2] }));
       currentV2 = { ...currentV2, completionState: "completed" };
       correctWorkoutSession.mockResolvedValueOnce({ created: true, session: currentV2 });
       const v2correction = { ...v2, id: currentV2.id, completionState: "completed", dedupeKey: "v2-finish", correctionReason: "Закончил A" };

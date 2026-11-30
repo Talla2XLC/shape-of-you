@@ -1,19 +1,24 @@
-import type { LegacyWorkoutSession, PersonalRecordList, TrainingContext, WorkoutSession } from "@shape-of-you/contracts";
+import type { LegacyWorkoutSession, PersonalRecordList, WorkoutSession } from "@shape-of-you/contracts";
 import { ConflictError } from "../domain/errors.js";
 
-/**
- * Projects a completed fact into the frozen legacy output without hiding evidence.
- * @throws ConflictError when a V2 fact cannot be represented by a legacy client.
- */
-export function legacyWorkoutSession(session: WorkoutSession): LegacyWorkoutSession {
-  if (session.completionState === "in_progress" || session.exercises.some((exercise) =>
+function isLegacyWorkoutSession(session: WorkoutSession): boolean {
+  return session.completionState === "completed" && !session.exercises.some((exercise) =>
     exercise.exerciseId === null || exercise.exerciseVersionId === null || exercise.loadBasis === null ||
     exercise.sets.some((set) => set.reps === null && set.durationSeconds === null && set.distanceMeters === null)
-  )) {
+  );
+}
+
+/**
+ * Projects a completed fact into the frozen legacy output.
+ * @throws ConflictError when the performed work cannot be represented by a legacy client.
+ */
+export function legacyWorkoutSession(session: WorkoutSession): LegacyWorkoutSession {
+  if (!isLegacyWorkoutSession(session)) {
     throw new ConflictError("WorkoutSession requires the V2 read contract; no facts were omitted");
   }
   const legacy = { ...session };
   delete (legacy as Partial<WorkoutSession>).completionState;
+  delete legacy.effectiveStart;
   return legacy as LegacyWorkoutSession;
 }
 
@@ -22,9 +27,9 @@ export function legacyWorkoutList(list: { readonly items: readonly WorkoutSessio
   return { items: list.items.map(legacyWorkoutSession) };
 }
 
-/** Preserves planned authority while applying the frozen session boundary. */
-export function legacyTrainingContext(context: TrainingContext) {
-  return { ...context, recentSessions: legacyWorkoutList(context.recentSessions) };
+/** Projects compatible items for MCP clients with a frozen legacy output schema. */
+export function mcpLegacyWorkoutList(list: { readonly items: readonly WorkoutSession[] }) {
+  return { items: list.items.filter(isLegacyWorkoutSession).map(legacyWorkoutSession) };
 }
 
 

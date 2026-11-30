@@ -80,10 +80,9 @@ or `status: absent` with `program: null`. Other failures remain tool errors.
 The MCP `get_training_context_v2` read composes the active program with separate
 bounded lists of recent current `WorkoutSession` facts and connected
 `ExternalActivitySummary` facts. When a Person-local date is supplied it also
-returns a Training-owned `NextTrainingStep`. An active program is the only planned
-authority. When it is absent, history, other available evidence and direct user
-intent can support a clearly labelled proposal, including with no history; they
-do not establish a stored active plan. Connected activity summaries expose
+returns a Training-owned `NextTrainingStep` for the stored program. The program
+is optional. Coach can propose an activity using the user's intent, venue,
+training history and other available evidence. Connected activity summaries expose
 only safe typed occurrence, duration, distance, load, heart-rate, device, and
 normalized Garmin-attribution fields; provider identities, connection or
 consent identifiers, checksums, credentials, and raw payloads stay internal.
@@ -167,9 +166,11 @@ the imported title. For a completed manual report with unknown start,
 `reported_strength_day` / `automatic-activity-link-v4` also permits a unique
 pair across the full current local-date population, including occupied records.
 The report needs performed strength evidence or an exact immutable strength
-program workout; the Garmin activity needs the confirmed mode, no distance,
-and at least 600 seconds. Known timestamp conflicts remain blocking. Provider
-time stays in the activity without upgrading manual temporal precision.
+program workout. A direct Garmin activity or a Garmin-attributed Intervals
+activity needs the confirmed mode and at least 600 seconds. Missing distance is
+accepted for both sources. A direct Garmin distance of zero is also accepted.
+Known timestamp conflicts prevent automatic matching. A corrected session keeps
+its confirmed link when the field is omitted. Automatic links are recalculated.
 `venueLabel` is optional session context for a concrete
 question, not matching evidence. Arbitrary matching names are insufficient.
 The MCP
@@ -260,8 +261,9 @@ Sessions:
 - `/v2/training/sessions` exposes the same operations for reported incomplete
   facts; `/v2/training/personal-records` preserves day-only record precision.
 - MCP V2 record/correct/list/context tools use existing scopes and are preferred
-  when available. Legacy reads return explicit incompatibility for facts they
-  cannot represent instead of hiding facts or fabricating values.
+  when available. Legacy MCP list and context reads keep their structured
+  completed-session subset and include the complete ordered V2 list in
+  model-facing content whenever the subset loses evidence.
 
 V2 writes require explicit `completionState`, allow empty exercises or sets,
 nullable exercise identity/load basis, partial measured sets, and day-only
@@ -274,26 +276,20 @@ Exercise-specific analytics additionally require resolved identity and enough
 measured evidence. V1 personal records reject day-only results rather than
 inventing time; V2 returns the recorded local date and temporal precision.
 
-MCP Coach guidance treats a gym arrival or program request as planning,
-reported sets as partial performance, and an unambiguous retrospective program
-workout report as completed even when start and sets are unknown. It requires
-neither a special start phrase nor invented performed prescriptions. Empty
-exercises preserve unknown measurements; provider evidence can later link the
-completed report. This guidance does not replace live conversational evaluation.
+MCP V2 saves the first actual workout report with its known details. An explicit
+start can use `startReportedNow=true` with `in_progress` and empty exercises.
+When start time is unknown, `firstReportedAt` can carry a timestamp exposed by
+the client. The API otherwise captures server receipt time. A day-only session
+retains the date of the workout and stores the first report timestamp as source
+provenance. Retries and routine corrections retain that provenance.
 
-The MCP V2 create/correction input publication exposes common workout fields
-and all set measurements as object properties. The API still validates the
-original temporal and measured-set conditions after normalization. For an
-explicit immediate start report, MCP create accepts `startReportedNow=true`
-with `in_progress`; empty exercises are valid. It captures approximate server
-receipt time in the supplied Person timezone and records manual command
-provenance (`mcp_start_report:v1`, original create dedupe key). This is neither
-the original chat message timestamp nor provider-measured time. Retries retain
-the first canonical start. Coach copies the current start, temporal precision,
-timezone and full source reference into completion or set corrections; the
-server retains the existing full-replacement contract. A finish-only report
-with unknown start remains day-only and may use the association policy above.
-See the [reported-start capture ADR](../../adr/20261007-capture-reported-workout-start-time.md).
+`effectiveStart` is derived from the current linked Garmin activity, the
+explicitly reported start, or the first-report estimate, in that order. The
+estimate appears only when the first report falls on the workout's local date.
+The immutable manual occurrence and source remain available. Bounded history
+orders by workout local date and then effective start before applying the limit.
+The [workout evidence ADR](../../adr/20261130-use-reported-workout-evidence-and-contextual-coaching.md)
+covers capture and matching.
 
 A Smith report records Smith as performed. The Coach may ask whether it is a
 one-off substitution or should change the program. A clear targeted request or

@@ -37,7 +37,8 @@ async function fixture() {
 }
 
 
-async function provider(f: Awaited<ReturnType<typeof fixture>>, time: string, identity = "synthetic-garmin") {
+async function provider(f: Awaited<ReturnType<typeof fixture>>, time: string, identity = "synthetic-garmin",
+  sourceProvider = "intervals_icu") {
   const providerId = randomUUID(), recoveryId = randomUUID(), consentId = randomUUID(), connectionId = randomUUID();
   await database.pool.query("insert into recovery_providers (id,key,name) values ($1,$2,'Synthetic provider')", [providerId, providerId]);
   await database.pool.query("insert into recovery_connections (id,person_id,provider_id,dedupe_key) values ($1,$2,$3,$4)", [recoveryId, f.personId, providerId, recoveryId]);
@@ -46,9 +47,10 @@ async function provider(f: Awaited<ReturnType<typeof fixture>>, time: string, id
   const input: Parameters<typeof f.repository.importExternalActivity>[0] = { connectionId, personId: f.personId, consentId,
     providerIdentity: identity, normalizedChecksum: "a".repeat(64), occurredAt: time,
     localDate: "2026-10-07", timezone: "Europe/Belgrade", name: "Силовая тренировка",
-    durationSeconds: 2765, distanceMeters: null, trainingLoad: 15, trainingLoadBasis: "relative_training_stress",
+    durationSeconds: 2765, distanceMeters: sourceProvider === "garmin_personal" ? 0 : null,
+    trainingLoad: 15, trainingLoadBasis: "relative_training_stress",
     trainingLoadBasisVersion: "1", averageHeartRate: 104, maximumHeartRate: 127,
-    deviceName: "Garmin Forerunner 970", sourceProvider: "intervals_icu", garminAttributed: true };
+    deviceName: "Garmin Forerunner 970", sourceProvider, garminAttributed: sourceProvider === "intervals_icu" };
   await f.repository.importExternalActivity(input);
   return input;
 }
@@ -67,6 +69,105 @@ const report = { timezone: "Europe/Belgrade", temporalPrecision: "local_date", l
   completionState: "completed", workoutName: "Synthetic B", dedupeKey: "yesterday-B", exercises: [] };
 
 describe("Natural retrospective workout report across MCP and PostgreSQL", () => {
+  it("keeps the first report and prefers current Garmin time without an active program", async () => {
+    const f = await fixture();
+    const exercises = [{ exerciseLabel: "Home squat", sets: [{ reps: 8 }] }];
+    const today = { ...report, exercises, completionState: "in_progress", dedupeKey: "home-squat",
+      firstReportedAt: "2026-10-07T16:25:00.000Z" };
+    try {
+      await f.training.setActivityRecordingMode({ expectedLockVersion: 0, title: "Силовая тренировка" });
+      const first = await f.call("record_workout_session_v2", today);
+      expect(first.isError, JSON.stringify(first.content)).not.toBe(true);
+      const original = first.structuredContent;
+      expect(original).toMatchObject({ occurredAt: null,
+        effectiveStart: { occurredAt: today.firstReportedAt, basis: "first_report" } });
+      f.setReceipt("2026-10-07T18:10:00.000Z");
+      const retry = await f.call("record_workout_session_v2", { ...report, exercises,
+        completionState: "in_progress", dedupeKey: today.dedupeKey });
+      expect(retry.structuredContent).toMatchObject({ id: original.id, effectiveStart: original.effectiveStart });
+
+      const finish = await f.call("correct_workout_session_v2", { ...report, exercises, id: original.id,
+        dedupeKey: "home-squat-finished", correctionReason: "Finished" });
+      expect(finish.structuredContent).toMatchObject({ effectiveStart: original.effectiveStart,
+        sourceReference: { occurredAt: today.firstReportedAt } });
+
+      const activity = await provider(f, "2026-10-07T15:50:00.000Z", "direct", "garmin_personal");
+      const afterSync = await f.call("get_training_context_v2", { localDate: report.localDate, historyLimit: 1 });
+      expect(afterSync.structuredContent).toMatchObject({ status: "absent", nextStep: { state: "no_active_program" },
+        recentSessions: { items: [{ id: finish.structuredContent.id, occurredAt: null,
+          effectiveStart: { occurredAt: activity.occurredAt, basis: "garmin" },
+          sourceReference: { occurredAt: today.firstReportedAt } }] } });
+      expect((await f.repository.listExternalActivities(f.personId, 1))[0]!.sessionCovered).toBe(true);
+
+      const updated = "2026-10-07T15:48:00.000Z";
+      await f.repository.importExternalActivity({ ...activity, occurredAt: updated, normalizedChecksum: "b".repeat(64) });
+      const current = await f.repository.findWorkoutSession(f.personId, finish.structuredContent.id);
+      expect(current?.effectiveStart).toEqual({ occurredAt: updated, basis: "garmin" });
+
+      const amended = await f.call("correct_workout_session_v2", { ...report, exercises, id: current?.id,
+        externalActivityId: current?.externalActivityId, dedupeKey: "home-squat-amended", correctionReason: "Added note",
+        note: "Late correction" });
+      expect(amended.structuredContent.effectiveStart).toEqual({ occurredAt: updated, basis: "garmin" });
+      await provider(f, "2026-10-07T16:10:00.000Z", "another", "garmin_personal");
+      const unresolved = await f.repository.findWorkoutSession(f.personId, amended.structuredContent.id);
+      expect(unresolved).toMatchObject({ externalActivityId: null, effectiveStart: original.effectiveStart });
+    } finally { await f.server.close(); }
+  });
+
+  it("orders date-only and timed history before limiting both training context reads", async () => {
+    const f = await fixture();
+    try {
+      const older = await f.call("record_workout_session_v2", { ...report, localDate: "2026-10-01", dedupeKey: "older" });
+      expect(older.structuredContent).toMatchObject({ localDate: "2026-10-01", occurredAt: null,
+        sourceReference: { occurredAt: "2026-10-07T16:30:00.000Z" } });
+      expect(older.structuredContent.effectiveStart).toBeUndefined();
+      await f.call("record_workout_session_v2", { ...report, temporalPrecision: "instant", localDate: "2026-10-06",
+        occurredAt: "2026-10-06T12:00:00.000Z", dedupeKey: "timed" });
+      const newest = await f.call("record_workout_session_v2", { ...report, dedupeKey: "newer",
+        exercises: [{ exerciseLabel: "Unknown movement", sets: [{ reps: 8 }] }] });
+      expect(newest.isError, JSON.stringify(newest.content)).not.toBe(true);
+
+      const v2 = await f.call("get_training_context_v2", { historyLimit: 2 });
+      expect(v2.structuredContent.recentSessions.items.map((session: { localDate: string }) => session.localDate))
+        .toEqual(["2026-10-07", "2026-10-06"]);
+      const legacy = await f.call("get_training_context", { historyLimit: 2 });
+      expect(legacy.isError).not.toBe(true);
+      expect(legacy.structuredContent.recentSessions.items.map((session: { dedupeKey: string }) => session.dedupeKey))
+        .toEqual(["timed"]);
+      expect(legacy.content[0].text).toContain("Unknown movement");
+      expect(legacy.content[0].text).toContain("today's venue, equipment and available time");
+      expect(legacy.content[0].text).toContain("swimming when appropriate");
+      expect(legacy.content[0].text).toContain("An active program is optional");
+
+      const earlierSameDay = await f.call("record_workout_session_v2", { ...report, temporalPrecision: "instant",
+        occurredAt: "2026-10-07T08:00:00.000Z", dedupeKey: "earlier-same-day" });
+      expect(earlierSameDay.isError, JSON.stringify(earlierSameDay.content)).not.toBe(true);
+      const latest = await f.call("list_workout_sessions_v2", { limit: 1 });
+      expect(latest.structuredContent.items.map((session: { dedupeKey: string }) => session.dedupeKey))
+        .toEqual(["newer"]);
+    } finally { await f.server.close(); }
+  });
+
+  it("keeps a confirmed Garmin link on a routine correction that omits the link", async () => {
+    const f = await fixture();
+    try {
+      await provider(f, "2026-10-07T16:15:00.000Z");
+      const [recording] = await f.repository.listExternalActivities(f.personId, 1);
+      const linked = await f.call("record_workout_session_v2", {
+        ...report, externalActivityId: recording!.id, dedupeKey: "explicit"
+      });
+      expect(linked.isError, JSON.stringify(linked.content)).not.toBe(true);
+      const result = await f.call("correct_workout_session_v2", {
+        ...report, id: linked.structuredContent.id, dedupeKey: "explicit-fix",
+        correctionReason: "Added note", note: "Felt fine"
+      });
+      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({ externalActivityId: recording!.id,
+        effectiveStart: { occurredAt: recording!.occurredAt, basis: "garmin" } });
+      expect((await f.repository.listExternalActivities(f.personId, 1))[0]!.sessionCovered).toBe(true);
+    } finally { await f.server.close(); }
+  });
+
   it.each(["report-first", "provider-first"])("links exact B without sets/start: %s", async (order) => {
     const f = await fixture();
     try {
@@ -85,7 +186,9 @@ describe("Natural retrospective workout report across MCP and PostgreSQL", () =>
       const current = await f.repository.findWorkoutSession(f.personId, saved.structuredContent.id);
       expect(current!.externalActivityId).not.toBeNull();
       expect(current!.occurredAt).toBeNull();
-      expect(current!.sourceReference).toMatchObject({ channel: "manual", occurredAt: null, externalSystem: null });
+      expect(current!.sourceReference).toMatchObject({ channel: "manual", occurredAt: "2026-10-07T16:30:00.000Z",
+        externalSystem: "mcp_workout_report:v1" });
+      expect(current!.effectiveStart).toEqual({ occurredAt: "2026-10-07T16:32:37.000Z", basis: "garmin" });
       expect((await f.repository.personalRecords(f.personId)).items).toEqual([]);
       const links = await database.pool.query("select match_basis,match_policy_version from training_workout_session_activity_links where person_id=$1", [f.personId]);
       expect(links.rows).toEqual([{ match_basis: "reported_strength_day", match_policy_version: "automatic-activity-link-v4" }]);

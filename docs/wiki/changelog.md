@@ -20,6 +20,16 @@ parsing, rollback operations, and production deployment remain separate stages.
 
 ## Content
 
+### 2026-11-30 — Workout history and contextual coaching
+
+TASK-0187 keeps incomplete workout reports readable and orders recent history
+by workout date and effective start before applying the limit. The first report
+provides a provisional timestamp. A linked Garmin activity supplies the
+recorded start while retaining the original report. Coach can recommend a
+specific activity from recent training, recovery and the available venue
+without an active program. Independent Quality and Architecture Review passed.
+See the [accepted ADR](../adr/20261130-use-reported-workout-evidence-and-contextual-coaching.md).
+
 ### 2026-11-29 — Dietary fiber, ethanol, and recent energy balance
 
 TASK-0186 adds dietary fiber and ethanol evidence to versioned Nutrition

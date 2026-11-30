@@ -418,8 +418,9 @@ Training V2 provides `record_workout_session_v2`,
 `correct_workout_session_v2`, `list_workout_sessions_v2`, and
 `get_training_context_v2` under existing scopes. These preserve incomplete
 reported facts and explicit completion. Training presenters prefer V2 when
-available; legacy tools remain for representable completed facts and return
-explicit incompatibility for unsupported facts. New catalog availability needs
+available. Legacy MCP reads keep their structured schema and supply the
+complete workout history in model-facing content when the legacy shape loses
+evidence. New catalog availability needs
 separate publication/refresh and client verification; per-result policy alone
 cannot install new tools into a cached conversation. A confirmed targeted
 program substitution uses the existing program lifecycle while preserving
