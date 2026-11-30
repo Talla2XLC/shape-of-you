@@ -55,7 +55,7 @@ import type { DataCoverageEvidence } from "../domain/data-coverage.js";
 import { PERSON_CONTEXT, TRAINING_STORE } from "../application/tokens.js";
 import { NotFoundError } from "../domain/errors.js";
 import { evaluateNextTrainingStep, trainingPolicyWindowStart } from "../domain/training.js";
-import { findActivityLinkCandidates } from "../domain/automatic-activity-link.js";
+import { findActivityLinkCandidates, isGarminStrengthRecording } from "../domain/automatic-activity-link.js";
 import type {
   ActivityLinkProgramContext,
   CreateWorkoutSessionResult,
@@ -143,8 +143,6 @@ function pendingActivityLinkQuestion(
   const ambiguous = candidates.filter((candidate) =>
     (sessionCounts.get(candidate.sessionId) ?? 0) > 1 ||
     (activityCounts.get(candidate.externalActivityId) ?? 0) > 1);
-  const normalizedMode = recordingModeTitle.normalize("NFKC").trim()
-    .replace(/\s+/gu, " ").toLocaleLowerCase("und");
   const dateOnlyPairs = sessions.items.filter((session) =>
     session.completionState !== "in_progress" && session.localDate === localDate && session.occurredAt === null &&
     session.externalActivityId === null &&
@@ -152,11 +150,7 @@ function pendingActivityLinkQuestion(
       set.reps !== null || (set.weightKg ?? 0) > 0))
   ).flatMap((session) => activities.filter((activity) =>
     activity.localDate === localDate && !activity.sessionCovered &&
-    activity.garminAttributed && activity.sourceProvider === "intervals_icu" &&
-    activity.distanceMeters === null && activity.durationSeconds >= 600 &&
-    activity.classification === null &&
-    activity.name.normalize("NFKC").trim().replace(/\s+/gu, " ")
-      .toLocaleLowerCase("und") === normalizedMode
+    activity.classification === null && isGarminStrengthRecording(activity, recordingModeTitle)
   ).map((activity) => ({ sessionId: session.id, externalActivityId: activity.id })));
   const unresolvedDayPairs = candidates.filter((candidate) => candidate.basis === "reported_strength_day");
   const questionPairs = ambiguous.length >= 2 ? ambiguous : unresolvedDayPairs.length > 0 ? unresolvedDayPairs : dateOnlyPairs;

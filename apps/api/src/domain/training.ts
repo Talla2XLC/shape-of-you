@@ -12,6 +12,9 @@ import type {
 
 import { DomainValidationError } from "./errors.js";
 
+/** Provenance for the first manual report of a workout with no stated start time. */
+export const WORKOUT_FIRST_REPORT_SOURCE = "mcp_workout_report:v1";
+
 /** Resolved program snapshot whose prescriptions pin immutable ExerciseVersions. */
 export interface ResolvedTrainingProgramSnapshot {
   readonly name: string;

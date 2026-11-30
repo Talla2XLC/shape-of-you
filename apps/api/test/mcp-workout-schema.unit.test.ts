@@ -18,6 +18,7 @@ describe("V2 connector workout schema", () => {
     expect(set.properties).toEqual(original.properties.exercises.items.properties.sets.items.properties);
     expect(result.required).not.toContain("sourceReference");
     expect(Boolean(result.properties.startReportedNow)).toBe(!correction);
+    expect(Boolean(result.properties.firstReportedAt)).toBe(!correction);
     expect(original).toEqual(snapshot);
     expect(original.anyOf).toBeDefined();
     expect(original.properties.exercises.items.properties.sets.items.anyOf).toBeDefined();

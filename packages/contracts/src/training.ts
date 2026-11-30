@@ -1257,6 +1257,15 @@ export const WorkoutSessionV2Schema = {
   properties: {
     ...WorkoutSessionSchema.properties,
     completionState: { enum: ["in_progress", "completed"] },
+    effectiveStart: {
+      type: "object",
+      additionalProperties: false,
+      required: ["occurredAt", "basis"],
+      properties: {
+        occurredAt: { type: "string", format: "date-time" },
+        basis: { enum: ["garmin", "reported", "first_report"] }
+      }
+    },
     exercises: {
       type: "array",
       items: {

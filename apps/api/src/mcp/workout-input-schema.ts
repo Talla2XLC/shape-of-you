@@ -16,8 +16,14 @@ export function connectorWorkoutV2Schema(
   delete (sets.items as Record<string, unknown>).anyOf;
   result.required = (result.required as string[]).filter((field) =>
     field !== "sourceReference" && (correction || field !== "temporalPrecision"));
-  if (!correction) properties.startReportedNow = {
-    type: "boolean", description: "True only for an explicit immediate start report, never a finish or retrospective report. The API records receipt time with manual command provenance."
-  };
+  if (!correction) {
+    properties.startReportedNow = {
+      type: "boolean", description: "True only for an explicit immediate start report. The API captures the report timestamp or server receipt time."
+    };
+    properties.firstReportedAt = {
+      type: "string", format: "date-time",
+      description: "Timestamp of the first actual workout report, only if exposed by the client. Omit if unknown; the API uses receipt time. This is distinct from a reported exact start."
+    };
+  }
   return result as Readonly<Record<string, unknown>> & { readonly required: readonly string[]; readonly properties: Readonly<Record<string, unknown>> };
 }

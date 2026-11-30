@@ -124,9 +124,11 @@ import {
   type SetTrustedExternalActivityTitle,
   type SetActivityRecordingMode,
   type TrainingContextQuery,
+  type TrainingContext,
+  type WorkoutSessionList,
   type ApplyConfirmedWorkingWeight,
 } from "@shape-of-you/contracts";
-import { legacyWorkoutSession, legacyWorkoutList, legacyTrainingContext } from "../training/workout-compatibility.js";
+import { legacyWorkoutSession, mcpLegacyWorkoutList } from "../training/workout-compatibility.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -141,6 +143,7 @@ import type { RequestPersonContext } from "../application/person-context.js";
 import { publishMcpInputSchema, publishMcpOutputSchema } from "./published-input-schema.js";
 import { connectorWorkoutV2Schema } from "./workout-input-schema.js";
 import { deriveLocalDate } from "../domain/weight-measurement.js";
+import { WORKOUT_FIRST_REPORT_SOURCE } from "../domain/training.js";
 import type { BodyMeasurementSessionService } from "../body-measurement-sessions/body-measurement-session.service.js";
 import type { NutritionService } from "../nutrition/nutrition.service.js";
 import type { RecoveryService } from "../recovery/recovery.service.js";
@@ -336,7 +339,11 @@ const mealReadResultContent = coachResultContent(
   "If a successful correction result was already returned, this optional day or totals read must not reapply that correction. Do not ask the user to repeat or confirm the correction."
 );
 
-const workoutTimeCapturePolicy = "NATURAL WORKOUT REPORTS: A gym arrival/program request (пришёл в зал, дай программу; в зале, что делать) is planning: read context and give the program, without creating completed work or copying prescriptions into performed sets. Capture actual incremental reports (первый подход сделал) as in_progress, only the reported measurements. A retrospective completion (вчера сделал B; отработал такую-то тренировку) is a completed report: pin the exact program version/workout when unambiguous, leave exercises/sets unknown when not reported, use known localDate and local_date when start is unknown. Never require a special start phrase, hours/minutes, or another save confirmation. Read current context and preserve one session through corrections. The server reconciles compatible Garmin evidence; use a linked activity start/duration as provider evidence without promoting unknown manual start to an instant. Ask the returned pair question only when unresolved, and never infer A/B from generic Garmin title. " + "For an explicit immediate start report (starting now), create V2 with startReportedNow=true, completionState=in_progress and exercises=[] until sets are known. The saved instant is approximate server receipt time, not a provider measurement. Preserve a reported exact start instead when available. Never turn a finish report into a start. On completion or added sets, copy the current occurredAt, temporalPrecision, localDate, timezone and complete sourceReference unchanged unless the Person corrects them; never replace a known start with local_date. Retain the original create dedupeKey for retries. ";
+const workoutTimeCapturePolicy =
+  "NATURAL WORKOUT REPORTS: Save the first report of actual work immediately. A gym arrival or request for advice alone is planning. Use in_progress for work underway and completed once completion is clear. Preserve reported exercise labels, exact references only when known, and measured work; unknown exercises or sets can stay empty. " +
+  "Preserve a stated start time. Otherwise, pass firstReportedAt only if the client exposes the timestamp of the first actual report; the server uses receipt time when omitted. Preserve a known earlier workout date and never use a later report timestamp as its start. For an explicit immediate start use startReportedNow=true, in_progress and exercises=[] if no work is reported yet. " +
+  "Use effectiveStart when available. A first_report time is an estimate, not a measured start. A linked Garmin time takes precedence and its activity counts only once with the detailed session. Keep the reported details and source on corrections; update the same session and retain the original create dedupeKey on retries. " +
+  "Ask at most one optional question about an ambiguity that materially affects the user, after saving the known facts. A missing answer, unlinked activity or unknown catalog identity does not block saving or advice. Never infer A/B from a generic Garmin name. ";
 
 const workoutV2RoutingPolicy = workoutTimeCapturePolicy + "WORKOUT V2 ROUTING: In every workflow below, prefer get_training_context_v2 and list_workout_sessions_v2 whenever available, including program, cadence, classification, linking and correction read-back. Legacy names are fallback only for clients without V2. If a legacy read cannot represent a V2 fact, do not treat that as missing data or ask the user to repeat it. ";
 
@@ -350,6 +357,15 @@ const workoutReadResultContent = coachResultContent(
   workoutV2RoutingPolicy +
   "Use these workout facts silently. Acknowledge the reported work; For V2 call it completed only when completionState is completed; a successful legacy result represents completed work by its frozen contract. Unknown sets are not zero. Interpret or advise only when useful or requested."
 );
+
+function legacyWorkoutHistoryContent(guidance: string, list: WorkoutSessionList): string {
+  if (list.items.some((session) => session.effectiveStart !== undefined && session.effectiveStart.basis !== "reported") ||
+      mcpLegacyWorkoutList(list).items.length < list.items.length) {
+    return guidance + " The structured legacy items contain only compatible completed sessions. For this response use the complete ordered workout list below, use each item's completionState, and count each session once. " +
+      JSON.stringify(list);
+  }
+  return guidance;
+}
 
 /** Stable-command retry policy for Recovery observations and daily context notes. */
 export const MCP_RECOVERY_RETRY_POLICY =
@@ -393,7 +409,8 @@ const activeTrainingProgramResultContent = coachResultContent(
 );
 
 const rollingTrainingChoiceGuidance =
-  "Training counts, sequence and frequency targets describe the saved program and recorded work, not a deadline, training permission or automatic ban. Coach chooses training, rest and program changes from relevant facts and user intent; explain material reasons and uncertainty. ";
+  "When asked what to do next, give a concrete recommendation from the user's goal, recent training and load, recovery, wellbeing, and today's venue, equipment and available time. Select suitable strength, cardio including swimming when appropriate at a pool, or rest. If a relevant history read fails, prefer the focused V2 history and use any other verified facts or direct reports; offer a reasonable option without assuming unknown equipment or prescribing an unverified A/B. " +
+  "An active program is optional and can guide the choice when the user wants to follow it. Its sequence, frequency targets and completion states are not permission or a ban. An absent program, partial facts or an unanswered question does not prevent a recommendation; explain uncertainty only where it materially changes the advice. ";
 
 const dailyContextUnavailableGuidance =
   "A failed context read leaves its requested facts unknown; it does not establish invalid input, missing source data, or a prohibition on advice. Use separately available facts, saved history and direct user reports for contextual advice, explaining material uncertainty. Resleep alone does not establish readiness; never assume normal wellbeing unless reported and never promise recovery or training suitability tomorrow. A successful context with missing metrics also preserves uncertainty. A failed focused Recovery read does not invalidate a separately successful current daily context. ";
@@ -536,7 +553,8 @@ export const MCP_OPERATIONAL_INSTRUCTIONS =
   MCP_COACH_REPLY_POLICY + " " + routineCoachReplyShape + " " + dailyCoachReplyShape + " " + MCP_COACH_FINAL_RESPONSE_REQUIREMENT + " " +
   "Use authorized Person-scoped typed tools; authorization and ownership failures must never be bypassed. Google Sheets is a frozen non-authoritative legacy source, never an interactive writer or fallback. " +
   "There are no training-count, mandatory RIR, Recovery-score, fixed-increment, percentage, next-A/B or completed-day/week eligibility rules for Coach decisions and the universal confirmed program save. Progression increments and cadence are program facts you can discuss and change with consent. Legacy progression tools are compatibility-only, not today's permission. " +
-  "For training choices consider the user goal, actual completed work and intensity, recovery freshness, reported wellbeing, available time and confirmed equipment. Choose strength, cardio or rest; A/B sequence and frequency are guidance, not mandatory alternation. Explain material changes in advice. Do not assume gym equipment, impose a home/gym hybrid without the user preference or consent or treat a discussed program as accepted. Keep a stable exercise structure for progression; distinguish measured sets from program targets and qualitative effort. Venue changes do not transfer working weights across different mechanisms. " +
+  rollingTrainingChoiceGuidance +
+  "Do not impose a home/gym hybrid without user preference or consent or treat a discussed program as accepted. Keep a stable exercise structure for progression; distinguish measured sets from program targets and qualitative effort. Venue changes do not transfer working weights across different mechanisms. " +
   trainingProgramConfirmationPolicy + workoutV2RoutingPolicy + MCP_RECOVERY_RETRY_POLICY + nutritionReportingGuidance + morningEnergyGuidance +
   "A direct routine fact report or correction authorizes recording without another question. Preserve qualitative effort in notes without inventing numeric RIR; gym arrival is planning, not performed sets. Unknown optional measurements remain null or partial. For corrections, read the current record when needed to preserve untouched fields and append its replacement. A successful owning-domain result verifies the write; read again for requested totals, changed context, uncertainty or conflict, not as a compulsory ritual. An uncertain write outcome must be checked before retry to avoid duplicates. " +
   "Recovery observations retain exact metric meaning, time, units and manual versus account provenance. A 0..100 sleep_score is not 1..5 sleepQuality. Labelled nightly HRV differs from a seven-day average; retain unsupported labels or resleep with unknown duration as general notes. Save independent reported facts even when another fails. Do not invent a check-in, medical diagnosis or unknown duration. " +
@@ -985,8 +1003,12 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       false,
       MCP_READ_SCOPE,
       (input) =>
-        services.training.getTrainingContext(input as TrainingContextQuery).then(legacyTrainingContext),
-      () => trainingContextResultContent
+        services.training.getTrainingContext(input as TrainingContextQuery),
+      (value) => legacyWorkoutHistoryContent(trainingContextResultContent, (value as TrainingContext).recentSessions),
+      (value) => {
+        const context = value as TrainingContext;
+        return { ...context, recentSessions: mcpLegacyWorkoutList(context.recentSessions) };
+      }
     ),
     defineTool(
       "get_training_progression",
@@ -1130,13 +1152,14 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       () => workoutReadResultContent
     ),
     defineTool(
-      "record_workout_session_v2", "Immediately preserve a direct workout report without asking whether to save. Assemble only known performed work from the conversation. Use in_progress during the workout and completed only when finishing is clear. Unknown sets are [], unresolved exercises retain their actual exerciseLabel with exerciseVersionId=null, and unknown loadBasis is null. Keep Smith distinct from free-bar squats and do not add unknown bar weight. For retrospective completed reports such as вчера сделал B, pin the unambiguous program workout, leave unreported sets empty and use local_date if start is unknown; do not demand a start time or special phrase. Gym arrival or a program request alone is planning, not completed work. For an explicit immediate start use startReportedNow=true, in_progress and exercises=[]; omit occurredAt and temporalPrecision so the API captures receipt time in the supplied timezone. If only the day is known, use temporalPrecision=local_date and localDate; never invent start time. Keep reported effort or RIR ranges in note rather than inventing a scalar. If this same session is already recorded, use a correction instead of a second create. The returned typed session verifies the write; read again when useful or the outcome is uncertain. A substitution may warrant asking whether it is for today or should update the program; an explicit permanent change authorizes the existing confirmed program lifecycle, not a silent edit.",
+      "record_workout_session_v2", workoutTimeCapturePolicy +
+        "Use null for unconfirmed exerciseVersionId and loadBasis. Keep Smith and free-bar squats distinct. Keep reported effort and RIR ranges in notes. Use a correction for the same already recorded session. A permanent program change uses the existing confirmed program lifecycle.",
       connectorWorkoutV2Schema(CreateWorkoutSessionV2Schema, false), WorkoutSessionV2Schema, true, MCP_WORKOUT_WRITE_SCOPE,
       async (input) => (await services.training.createWorkoutSession(normalizeWorkoutV2Input(input, false, now) as CreateWorkoutSessionV2)).session,
       () => workoutWriteResultContent
     ),
     defineTool(
-      "correct_workout_session_v2", "Read the unique current session with list_workout_sessions_v2, overlay the user's new details or completion, preserve every unchanged exercise and value, including occurredAt, temporalPrecision, localDate, timezone and the complete sourceReference from the canonical session when adding sets or completing it, and append a full replacement against its current id. Do not require repeated permission or a complete restatement. On conflict reread current facts and never blindly overwrite another correction. The returned typed session verifies the write; read again when useful or the outcome is uncertain.",
+      "correct_workout_session_v2", "Read the unique current session with list_workout_sessions_v2, overlay the user's new details or completion, preserve every unchanged exercise and raw value, including occurredAt, temporalPrecision, localDate, timezone and sourceReference. Omit externalActivityId for a routine correction; the API preserves a confirmed link or recalculates an automatic one. Append a full replacement against the current id. On conflict reread current facts. The returned typed session verifies the write.",
       withIdSchema("CorrectWorkoutSessionV2ToolInput", connectorWorkoutV2Schema(CorrectWorkoutSessionV2Schema, true)), WorkoutSessionV2Schema, true, MCP_WORKOUT_WRITE_SCOPE,
       async (input) => (await services.training.correctWorkoutSession(input.id as string, normalizeWorkoutV2Input(input, true) as CorrectWorkoutSessionV2)).session,
       () => workoutWriteResultContent
@@ -1148,8 +1171,9 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       WorkoutSessionListSchema,
       false,
       MCP_READ_SCOPE,
-      (input) => services.training.listWorkoutSessions(input as ListWorkoutSessionsQuery).then(legacyWorkoutList),
-      () => workoutReadResultContent
+      (input) => services.training.listWorkoutSessions(input as ListWorkoutSessionsQuery),
+      (value) => legacyWorkoutHistoryContent(workoutReadResultContent, value as WorkoutSessionList),
+      (value) => mcpLegacyWorkoutList(value as WorkoutSessionList)
     ),
     defineTool(
       "record_workout_session",
@@ -1700,6 +1724,13 @@ function normalizeWorkoutV2Input(input: Record<string, unknown>, correction: boo
   const body = { ...input };
   delete body.id;
   let source = isRecord(body.sourceReference) ? body.sourceReference : {};
+  const firstReportedAt = body.firstReportedAt;
+  delete body.firstReportedAt;
+  const reportTime = () => {
+    const receipt = now();
+    const supplied = typeof firstReportedAt === "string" ? new Date(firstReportedAt) : null;
+    return supplied !== null && supplied <= receipt ? supplied : receipt;
+  };
   if (body.startReportedNow === true) {
     if (correction || body.completionState !== "in_progress" || body.occurredAt != null ||
       (body.temporalPrecision != null && body.temporalPrecision !== "instant") ||
@@ -1707,7 +1738,7 @@ function normalizeWorkoutV2Input(input: Record<string, unknown>, correction: boo
       source.externalSystem != null || source.externalRecordId != null || source.occurredAt != null) {
       throw new ConnectorInputError("Immediate start contradicts reported temporal or source evidence");
     }
-    const receivedAt = now();
+    const receivedAt = reportTime();
     let localDate: string;
     try { localDate = deriveLocalDate(receivedAt, body.timezone as string); }
     catch { throw new ConnectorInputError("Immediate start requires a valid clock and timezone"); }
@@ -1719,12 +1750,32 @@ function normalizeWorkoutV2Input(input: Record<string, unknown>, correction: boo
     body.localDate = localDate;
     source = { channel: "manual", externalSystem: "mcp_start_report:v1",
       externalRecordId: body.dedupeKey, occurredAt: body.occurredAt };
+  } else if (!correction && body.occurredAt == null &&
+      body.temporalPrecision !== "instant" &&
+      (source.channel == null || source.channel === "manual") &&
+      source.externalSystem == null && source.externalRecordId == null) {
+    const reportedAt = reportTime();
+    try {
+      const reportDate = deriveLocalDate(reportedAt, body.timezone as string);
+      body.localDate ??= reportDate;
+      source = { channel: "manual", externalSystem: WORKOUT_FIRST_REPORT_SOURCE,
+        externalRecordId: body.dedupeKey, occurredAt: reportedAt.toISOString() };
+    } catch {
+      throw new ConnectorInputError("Workout report requires a valid clock and timezone");
+    }
+    body.temporalPrecision = "local_date";
   }
   delete body.startReportedNow;
+  if (!correction && body.occurredAt != null) body.temporalPrecision ??= "instant";
+  if (correction && body.temporalPrecision === "local_date") {
+    try { deriveLocalDate(now(), body.timezone as string); }
+    catch { throw new ConnectorInputError("Workout correction requires a valid timezone"); }
+  }
   const normalized = {
     ...body, occurredAt: body.occurredAt ?? null,
     programVersionId: body.programVersionId ?? null, programWorkoutPosition: body.programWorkoutPosition ?? null,
-    externalActivityId: body.externalActivityId ?? null, venueLabel: body.venueLabel ?? null,
+    ...(correction && body.externalActivityId === undefined ? {} : { externalActivityId: body.externalActivityId ?? null }),
+    venueLabel: body.venueLabel ?? null,
     feeling: body.feeling ?? null, note: body.note ?? null, confidence: body.confidence ?? null,
     sourceReference: { channel: source.channel ?? "manual", externalSystem: source.externalSystem ?? null,
       externalRecordId: source.externalRecordId ?? null, occurredAt: source.occurredAt ?? body.occurredAt ?? null },

@@ -111,7 +111,8 @@ import {
   trainingProgramSnapshotMatches,
   evaluateNextTrainingStep,
   trainingPolicyWindowStart,
-  validateTrainingProgramVersion
+  validateTrainingProgramVersion,
+  WORKOUT_FIRST_REPORT_SOURCE
 } from "../domain/training.js";
 import { evaluateTrainingProgression } from "../domain/training-progression.js";
 import { deriveLocalDate } from "../domain/weight-measurement.js";
@@ -3033,6 +3034,38 @@ export class TrainingRepository implements TrainingStore {
     return { row: session, created: true };
   }
 
+  private async currentSessionActivity(transaction: DatabaseTransaction, session: WorkoutSessionRow) {
+    const currentLink = await transaction.execute<{
+      id: string;
+      occurred_at: Date | string;
+      source_provider: string;
+      garmin_attributed: boolean;
+      match_policy_version: string | null;
+    }>(sql`
+      with recursive linked_activity as (
+        select activity.id, activity.occurred_at, activity.source_provider, activity.garmin_attributed,
+               link.match_policy_version
+          from training_workout_session_activity_links link
+          join integration_activity_facts activity on activity.id = link.external_activity_id
+         where link.session_id = ${session.id} and link.person_id = ${session.personId}
+           and activity.person_id = ${session.personId}
+        union all
+        select successor.id, successor.occurred_at, successor.source_provider, successor.garmin_attributed,
+               parent.match_policy_version
+          from integration_activity_facts successor
+          join linked_activity parent on successor.supersedes_id = parent.id
+         where successor.person_id = ${session.personId}
+      )
+      select linked_activity.* from linked_activity
+       where not exists (
+         select 1 from integration_activity_facts successor
+          where successor.supersedes_id = linked_activity.id
+       )
+      limit 1
+    `);
+    return currentLink.rows[0];
+  }
+
   private async serializeSession(
     transaction: DatabaseTransaction,
     session: WorkoutSessionRow,
@@ -3050,23 +3083,7 @@ export class TrainingRepository implements TrainingStore {
     if (!source) {
       throw new Error("WorkoutSession SourceReference was not found");
     }
-    const currentLink = await transaction.execute(sql<{ external_activity_id: string }>`
-      with recursive linked_activity as (
-        select activity.id
-          from training_workout_session_activity_links link
-          join integration_activity_facts activity on activity.id = link.external_activity_id
-         where link.session_id = ${session.id} and link.person_id = ${session.personId}
-        union all
-        select successor.id from integration_activity_facts successor
-          join linked_activity parent on successor.supersedes_id = parent.id
-      )
-      select linked_activity.id as external_activity_id from linked_activity
-       where not exists (
-         select 1 from integration_activity_facts successor
-          where successor.supersedes_id = linked_activity.id
-       )
-      limit 1
-    `);
+    const linked = await this.currentSessionActivity(transaction, session);
     const exercises = await transaction
       .select()
       .from(performedExercises)
@@ -3099,19 +3116,31 @@ export class TrainingRepository implements TrainingStore {
         }))
       });
     }
+    const occurredAt = session.occurredAt?.toISOString() ?? null;
+    let effectiveStart: WorkoutSession["effectiveStart"];
+    if (linked && (linked.garmin_attributed || linked.source_provider === "garmin_personal")) {
+      effectiveStart = { occurredAt: new Date(linked.occurred_at).toISOString(), basis: "garmin" };
+    } else if (occurredAt !== null) {
+      const estimated = source.externalSystem === "mcp_start_report:v1" && source.occurredAt?.toISOString() === occurredAt;
+      effectiveStart = { occurredAt, basis: estimated ? "first_report" : "reported" };
+    } else if (source.externalSystem === WORKOUT_FIRST_REPORT_SOURCE && source.occurredAt &&
+        deriveLocalDate(source.occurredAt, session.timezone) === session.localDate) {
+      effectiveStart = { occurredAt: source.occurredAt.toISOString(), basis: "first_report" };
+    }
     return {
       id: session.id,
       personId: session.personId,
-      occurredAt: session.occurredAt?.toISOString() ?? null,
+      occurredAt,
       temporalPrecision: session.temporalPrecision,
       localDate: session.localDate,
       timezone: session.timezone,
       programVersionId: session.programVersionId,
       programWorkoutPosition: session.programWorkoutPosition,
       venueLabel: session.venueLabel,
-      externalActivityId: (currentLink.rows[0] as { external_activity_id: string } | undefined)?.external_activity_id ?? null,
+      externalActivityId: linked?.id ?? null,
       workoutName: session.workoutName,
       completionState: session.completionState as "in_progress" | "completed",
+      ...(effectiveStart ? { effectiveStart } : {}),
       feeling: session.feeling,
       note: session.note,
       exercises: publicExercises,
@@ -3191,6 +3220,24 @@ export class TrainingRepository implements TrainingStore {
         }
         throw new ConflictError("WorkoutSession was already superseded");
       }
+      if (input.sourceReference.channel === "manual" && input.sourceReference.externalSystem === null &&
+          original.source === "manual") {
+        const source = await transaction.query.sourceReferences.findFirst({
+          where: eq(sourceReferences.id, original.sourceReferenceId)
+        });
+        if (source && (source.externalSystem === WORKOUT_FIRST_REPORT_SOURCE || source.externalSystem === "mcp_start_report:v1")) {
+          input = { ...input, sourceReference: {
+            channel: "manual", externalSystem: source.externalSystem, externalRecordId: source.externalRecordId,
+            occurredAt: source.occurredAt?.toISOString() ?? null
+          } };
+        }
+      }
+      if (input.externalActivityId !== null) {
+        const linked = await this.currentSessionActivity(transaction, original);
+        if (linked && (input.externalActivityId === undefined || input.externalActivityId === linked.id)) {
+          input = { ...input, externalActivityId: linked.match_policy_version === null ? linked.id : null };
+        }
+      }
       const result = await this.insertSession(
         transaction,
         personId,
@@ -3255,16 +3302,25 @@ export class TrainingRepository implements TrainingStore {
       if (localDate) {
         conditions.push(eq(workoutSessions.localDate, localDate));
       }
-      const rows = await transaction
-        .select()
+      const recentDates = transaction.$with("recent_workout_dates").as(transaction
+        .select({ localDate: workoutSessions.localDate })
         .from(workoutSessions)
         .where(and(...conditions))
-        .orderBy(desc(workoutSessions.occurredAt), desc(workoutSessions.id))
-        .limit(limit);
+        .orderBy(desc(workoutSessions.localDate))
+        .limit(limit));
+      // Include every session on the cutoff day before ordering by the resolved start.
+      const rows = await transaction.with(recentDates)
+        .select()
+        .from(workoutSessions)
+        .where(and(...conditions, gte(workoutSessions.localDate, sql`(select min(local_date) from recent_workout_dates)`)));
+      const sessions = await Promise.all(rows.map((row) => this.serializeSession(transaction, row)));
       return {
-        items: await Promise.all(
-          rows.map((row) => this.serializeSession(transaction, row))
-        )
+        items: sessions.sort((left, right) =>
+          right.localDate.localeCompare(left.localDate) ||
+          (right.effectiveStart?.occurredAt ?? "").localeCompare(left.effectiveStart?.occurredAt ?? "") ||
+          right.createdAt.localeCompare(left.createdAt) ||
+          right.id.localeCompare(left.id)
+        ).slice(0, limit)
       };
     });
   }

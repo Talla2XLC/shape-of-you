@@ -57,12 +57,14 @@ Legacy `get_training_progression`, `get_working_weight_proposals` and
 historical eligibility and audit semantics, but are absent from new MCP discovery.
 Their unavailability does not block the universal confirmed save.
 
-Current MCP policy asks Coach to weigh the goal, actual completed intensity,
-recovery freshness, reported wellbeing, time and confirmed equipment when choosing
-strength, cardio or rest. Sequence and frequency remain guidance. A venue change
-neither implies a home/gym hybrid nor transfers weights between different
-mechanisms. Finishing the old program and accepting a new complete proposal are
-separate intents; lifecycle commands preserve that distinction and history.
+Coach recommends the next activity from the user's goal, recent training and
+intensity, recovery, wellbeing, venue, equipment and available time. Strength,
+cardio including swimming, or rest can fit different conditions. A saved program
+guides the choice when the user wants to follow it. Coach can recommend a
+concrete option when the program is absent or a relevant fact is unknown.
+Working weights apply to the exercise mechanism where they were recorded.
+Finishing a program and accepting a new proposal are separate actions.
+See the [workout evidence ADR](../../adr/20261130-use-reported-workout-evidence-and-contextual-coaching.md).
 
 The connected catalog observed during TASK-0176 still advertised old mandatory
 reads and legacy progression tools, while source initialize/tools discovery had
@@ -395,10 +397,11 @@ from available evidence and average product values, reports them as approximate,
 and supports later full-snapshot corrections. Missing measured grams do not
 require clarification. Only when estimation lacks a reasonable basis does
 capture preserve unknown/described amounts or null nutrients. No path invents
-a sentinel quantity. Workout V2 capture preserves reported exercise labels,
-unknown sets and measurements, day-only occurrence, and explicit completion.
-An in-progress report does not close a training day or become completed-session
-progression evidence. See the [fact-capture ADR](../../adr/20261002-capture-incomplete-facts-and-use-contextual-coach-replies.md).
+a sentinel quantity. Coach saves the known workout details immediately. A
+question can clarify material ambiguity after saving, and the reply is optional.
+Workout V2 retains reported exercise labels, partial measurements and explicit
+completion. Only completed sessions contribute to progression.
+See the [Training API](../api/training.md).
 
 For Training, `get_active_training_program` explicitly distinguishes an active
 program from valid absence. Only its typed `absent` result proves that no
@@ -406,12 +409,10 @@ program from valid absence. Only its typed `absent` result proves that no
 cannot establish that stored plan. Other evidence can support a clearly labelled
 proposal or advice; Sheets remains unavailable as an interactive fallback.
 
-`get_training_context_v2` (when available) makes the same boundary durable while
-returning bounded
-recent WorkoutSession evidence. With no active program, Coach may reconstruct a
-candidate from completed sessions only as `Proposed now`; it cannot label or
-activate that candidate as `Planned`. A new or complete revised Coach proposal
-requires confirmation of its workouts, exercise order, loads, and progression.
+`get_training_context_v2` provides bounded recent WorkoutSession evidence.
+Coach describes a new recommended workout as a proposal. Saving a new or
+revised program requires confirmation of its workouts, exercise order, loads
+and progression.
 An accepted uniquely targeted change to a current prescription does not require
 reconfirmation of the unchanged program.
 `save_confirmed_training_program` then performs one Person-scoped atomic

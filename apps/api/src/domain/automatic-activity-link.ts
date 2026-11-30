@@ -59,6 +59,18 @@ function hasReportedStrengthEvidence(session: ActivityLinkSessionCandidate): boo
     (session.hasStrengthSets || (session.hasStrengthProgram === true && hasExactProgramIdentity(session)));
 }
 
+/** Recognizes a Garmin strength recording by the Person-confirmed activity title. */
+export function isGarminStrengthRecording(
+  activity: Pick<ActivityLinkExternalCandidate, "sourceProvider" | "garminAttributed" | "name" | "distanceMeters" | "durationSeconds">,
+  confirmedTitle: string | null
+): boolean {
+  const directGarmin = activity.sourceProvider === "garmin_personal";
+  return (directGarmin || (activity.sourceProvider === "intervals_icu" && activity.garminAttributed)) &&
+    (activity.distanceMeters === null || (directGarmin && activity.distanceMeters === 0)) &&
+    activity.durationSeconds >= MIN_STRENGTH_DURATION_SECONDS && confirmedTitle !== null &&
+    normalizedName(confirmedTitle) === normalizedName(activity.name);
+}
+
 function candidateBasis(
   session: ActivityLinkSessionCandidate,
   activity: ActivityLinkExternalCandidate,
@@ -80,10 +92,8 @@ function candidateBasis(
   ) return "source_identity";
 
   const exactProgramWorkout = hasExactProgramIdentity(session);
-  if (!activity.garminAttributed || activity.distanceMeters !== null) return null;
-  const recordingModeMatches = confirmedRecordingModeTitle !== null &&
-    normalizedName(confirmedRecordingModeTitle) === normalizedName(activity.name) &&
-    activity.sourceProvider === "intervals_icu" && activity.durationSeconds >= MIN_STRENGTH_DURATION_SECONDS;
+  const recordingModeMatches = isGarminStrengthRecording(activity, confirmedRecordingModeTitle);
+  if (!recordingModeMatches && (!activity.garminAttributed || activity.distanceMeters !== null)) return null;
   if (session.occurredAt === null) {
     if (!recordingModeMatches || !hasReportedStrengthEvidence(session) ||
       (session.programVersionId !== null && !exactProgramWorkout)) return null;
@@ -139,10 +149,8 @@ export function findAutomaticActivityLinks(
     if (candidate.basis === "reported_strength_day") {
       const day = sessions.find((session) => session.id === candidate.sessionId)!.localDate;
       const reports = population.sessions.filter((session) => session.localDate === day && hasReportedStrengthEvidence(session));
-      const recordings = population.activities.filter((activity) => activity.localDate === day && activity.garminAttributed &&
-        activity.sourceProvider === "intervals_icu" && activity.distanceMeters === null &&
-        activity.durationSeconds >= MIN_STRENGTH_DURATION_SECONDS && confirmedRecordingModeTitle !== null &&
-        normalizedName(activity.name) === normalizedName(confirmedRecordingModeTitle));
+      const recordings = population.activities.filter((activity) => activity.localDate === day &&
+        isGarminStrengthRecording(activity, confirmedRecordingModeTitle));
       if (reports.length !== 1 || recordings.length !== 1) return false;
     }
     return sessionCounts.get(candidate.sessionId) === 1 && activityCounts.get(candidate.externalActivityId) === 1;
