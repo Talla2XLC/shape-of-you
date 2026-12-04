@@ -9,13 +9,14 @@ import { buildApp } from "../src/app.js";
 import { RequestPersonContext } from "../src/application/person-context.js";
 import { BodyMeasurementSessionService } from "../src/body-measurement-sessions/body-measurement-session.service.js";
 import { CurrentRecoveryContextService } from "../src/coaching/current-recovery-context.service.js";
+import { CoachingService } from "../src/coaching/coaching.service.js";
 import { DailyAssessmentService } from "../src/coaching/daily-assessment.service.js";
 import { DailyDecisionContextService } from "../src/coaching/daily-decision-context.service.js";
 import { DailyContextNoteService } from "../src/daily-context-notes/daily-context-note.service.js";
 import { DailyProjectionService } from "../src/daily-projections/daily-projection.service.js";
 import { createDatabase, type DatabaseContext } from "../src/database/context.js";
 import { runMigrations } from "../src/database/migrate.js";
-import { MCP_READ_SCOPE } from "../src/mcp/oauth.js";
+import { MCP_COACHING_RULES_WRITE_SCOPE, MCP_READ_SCOPE } from "../src/mcp/oauth.js";
 import { registerMcpRoutes } from "../src/mcp/server.js";
 import { NutritionService } from "../src/nutrition/nutrition.service.js";
 import { RecoveryService } from "../src/recovery/recovery.service.js";
@@ -23,9 +24,13 @@ import { TrainingService } from "../src/training/training.service.js";
 import { WeightMeasurementService } from "../src/weight-measurements/weight-measurement.service.js";
 
 const personId = "00000000-0000-4000-8000-000000000169";
+const otherPersonId = "00000000-0000-4000-8000-000000000170";
 const token = "synthetic-private-contention-token";
 const logs: string[] = [];
-const authorize = vi.fn(async () => ({ personId, roles: ["owner"] as const }));
+const authorize = vi.fn(async (header?: string) => ({
+  personId: header === "Bearer other-person-session" ? otherPersonId : personId,
+  roles: ["owner"] as const
+}));
 import { trackPoolShutdown } from "./support/pool-shutdown.js";
 
 let closePool: (() => Promise<void>) | undefined;
@@ -47,7 +52,7 @@ beforeAll(async () => {
   // Exercise deployed pool capacity while disabling background workers in the test app.
   database = createDatabase({ ...config, NODE_ENV: "production" });
   closePool = trackPoolShutdown(database.pool);
-  await database.pool.query("insert into persons (id, kind, status) values ($1, 'real', 'active')", [personId]);
+  await database.pool.query("insert into persons (id, kind, status) values ($1, 'real', 'active'), ($2, 'real', 'active')", [personId, otherPersonId]);
   const personContext = new RequestPersonContext(personId);
   app = await buildApp({ config, database, personContext });
   await app.get(DailyAssessmentService).updatePreferences({ timezone: "Europe/Belgrade" });
@@ -58,7 +63,8 @@ beforeAll(async () => {
       weights: app.get(WeightMeasurementService), bodyMeasurements: app.get(BodyMeasurementSessionService),
       nutrition: app.get(NutritionService), training: app.get(TrainingService), recovery: app.get(RecoveryService),
       dailyContextNotes: app.get(DailyContextNoteService), dailyProjection: app.get(DailyProjectionService),
-      currentRecoveryContext: app.get(CurrentRecoveryContextService), dailyDecisionContext: app.get(DailyDecisionContextService)
+      currentRecoveryContext: app.get(CurrentRecoveryContextService), dailyDecisionContext: app.get(DailyDecisionContextService),
+      coaching: app.get(CoachingService)
     }
   });
   await server.ready();
@@ -71,14 +77,37 @@ afterAll(async () => {
   await container?.stop();
 });
 
-async function call() {
+async function call(name = "get_daily_decision_context", args = {}, sessionToken = token) {
   const response = await server.inject({ method: "POST", url: "/mcp",
-    headers: { accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
-    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_daily_decision_context", arguments: {} } }
+    headers: { accept: "application/json, text/event-stream", authorization: `Bearer ${sessionToken}` },
+    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }
   });
   expect(response.statusCode).toBe(200);
   return response.json().result;
 }
+
+it("reads persisted coaching rules across stateless calls and isolates them by Person", async () => {
+  const rules = { mode: "adaptive", strengthSessionsMin: 2, strengthSessionsMax: 3,
+    moderateAerobicMinutesTarget: 150, gradualAerobicBuild: true, preserveProgram: true };
+  const name = "set_adaptive_coaching_rules";
+  expect((await call()).structuredContent.adaptiveCoachingRules).toBeNull();
+  const first = await call(name, { expectedRevision: null, rules });
+  expect(first.structuredContent).toEqual({ revision: 1, rules });
+  expect(authorize).toHaveBeenLastCalledWith(`Bearer ${token}`, MCP_COACHING_RULES_WRITE_SCOPE, true);
+  expect((await call(name, { expectedRevision: null, rules })).structuredContent).toEqual(first.structuredContent);
+  const newer = { ...rules, moderateAerobicMinutesTarget: 175 };
+  const [updated, stale] = await Promise.all([
+    call(name, { expectedRevision: 1, rules: newer }),
+    call(name, { expectedRevision: null, rules: { ...rules, strengthSessionsMax: 4 } })
+  ]);
+  expect(updated.structuredContent).toEqual({ revision: 2, rules: newer });
+  expect(stale).toMatchObject({ isError: true });
+
+  const fresh = await call("get_daily_decision_context", {}, "new-chat-for-same-person");
+  expect(fresh.structuredContent.adaptiveCoachingRules).toEqual(updated.structuredContent);
+  expect(fresh.content[0].text).toContain("recommend one concrete activity for today");
+  expect((await call("get_daily_decision_context", {}, "other-person-session")).structuredContent.adaptiveCoachingRules).toBeNull();
+});
 
 async function occupyPool(): Promise<PoolClient[]> {
   expect(database.pool.options.max).toBe(10);

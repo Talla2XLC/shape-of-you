@@ -8,6 +8,8 @@ import { DailyAssessmentEvidenceChangedError } from "../domain/errors.js";
 import { TrainingService } from "../training/training.service.js";
 import { CurrentRecoveryContextService } from "./current-recovery-context.service.js";
 import { DailyAssessmentService } from "./daily-assessment.service.js";
+import { CoachingService } from "./coaching.service.js";
+import { shiftLocalDate } from "../progress-overview/progress-data-coverage.policy.js";
 
 /** Composes current owner facts for Coach without exporting the legacy API decision. */
 @Injectable()
@@ -16,6 +18,7 @@ export class DailyDecisionContextService {
     @Inject(DailyAssessmentService) private readonly dailyAssessment: DailyAssessmentService,
     @Inject(CurrentRecoveryContextService) private readonly currentRecovery: CurrentRecoveryContextService,
     @Inject(TrainingService) private readonly training: TrainingService,
+    @Inject(CoachingService) private readonly coaching: CoachingService,
     @Optional() @Inject(ConnectedProviderDataService) private readonly connectedData: ConnectedProviderDataService | null = null
   ) {}
 
@@ -23,22 +26,37 @@ export class DailyDecisionContextService {
   public async read(): Promise<DailyDecisionContextResult> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const assessment = await this.dailyAssessment.readDecisionFacts();
-      if (assessment.state === "timezone_required") return assessment;
-      const [recovery, training] = await Promise.all([
+      if (assessment.state === "timezone_required") {
+        return { ...assessment, adaptiveCoachingRules: await this.coaching.readAdaptiveRules() };
+      }
+      const fromDate = shiftLocalDate(assessment.localDate, -6);
+      const fitnessRange = { fromDate, toDate: assessment.localDate };
+      const connected = this.connectedData?.isConfigured() ? this.connectedData : null;
+      const [recovery, training, rules, nutrition, fitness] = await Promise.all([
         this.currentRecovery.read(),
-        this.training.getTrainingContext({ localDate: assessment.localDate, historyLimit: 20 })
+        this.training.getTrainingContext({ localDate: assessment.localDate, historyLimit: 20 }),
+        this.coaching.readAdaptiveRules(),
+        connected?.nutrition(assessment.localDate),
+        connected?.fitness(fitnessRange)
       ]);
-      const connectedNutritionDay = this.connectedData?.isConfigured()
-        ? (await this.connectedData.nutrition(assessment.localDate)).item : null;
+      const connectedNutritionDay = nutrition?.item ?? null;
       const connectedDailyFitness = training.connectedDailyFitness ?? [];
-      const verified = await this.dailyAssessment.readDecisionFacts();
-      const verifiedConnected = this.connectedData?.isConfigured() ? await Promise.all([
-        this.connectedData.nutrition(assessment.localDate),
-        this.connectedData.fitness({ fromDate: assessment.localDate, toDate: assessment.localDate })
-      ]) : null;
-      if (verifiedConnected && (verifiedConnected[0].item?.id !== connectedNutritionDay?.id ||
-        JSON.stringify(verifiedConnected[1].items.map(item => item.id).sort()) !== JSON.stringify(connectedDailyFitness.map(item => item.id).sort()))) continue;
+      const fitnessDays = fitness?.items ?? [];
+      const fitnessIds = JSON.stringify(fitnessDays.map(item => item.id).sort());
+      const [verified, verifiedRules, verifiedNutrition, verifiedFitness] = await Promise.all([
+        this.dailyAssessment.readDecisionFacts(),
+        this.coaching.readAdaptiveRules(),
+        connected?.nutrition(assessment.localDate),
+        connected?.fitness(fitnessRange)
+      ]);
+      if (connected && (
+        verifiedNutrition?.item?.id !== nutrition?.item?.id ||
+        JSON.stringify(verifiedFitness?.items.map(item => item.id).sort()) !== fitnessIds ||
+        JSON.stringify(fitnessDays.filter(item => item.localDate === assessment.localDate).map(item => item.id).sort()) !==
+          JSON.stringify(connectedDailyFitness.map(item => item.id).sort())
+      )) continue;
       if (
+        verifiedRules?.revision !== rules?.revision ||
         recovery.state !== "available" ||
         recovery.localDate !== assessment.localDate || recovery.timezone !== assessment.timezone ||
         verified.state !== "available" || verified.localDate !== assessment.localDate ||
@@ -48,14 +66,27 @@ export class DailyDecisionContextService {
           assessment.activeTrainingProgramVersionId ||
         JSON.stringify(training.nextStep) !== JSON.stringify(assessment.trainingNextStep)
       ) continue;
+      const recentActivityEvidence = Array.from({ length: 7 }, (_, index) => {
+        const localDate = shiftLocalDate(fromDate, index);
+        const moderateValues = new Set(fitnessDays.filter(item =>
+          item.localDate === localDate && item.provider === "garmin_personal" && item.values.moderateMinutes !== null
+        ).map(item => item.values.moderateMinutes));
+        return {
+          localDate,
+          moderateMinutes: moderateValues.size === 1 ? ([...moderateValues][0] ?? null) : null,
+          trainingLoad: assessment.recentTrainingLoads.get(localDate) ?? null
+        };
+      });
       return {
         state: "available",
         policyVersion: "daily-decision-context-v1",
         localDate: assessment.localDate,
         timezone: assessment.timezone,
-        evidenceChecksum: connectedNutritionDay || connectedDailyFitness.length
-          ? createHash("sha256").update(JSON.stringify([assessment.evidenceChecksum, connectedNutritionDay?.id ?? null, connectedDailyFitness.map(item => item.id).sort()])).digest("hex")
-          : assessment.evidenceChecksum,
+        evidenceChecksum: createHash("sha256").update(JSON.stringify([
+          assessment.evidenceChecksum, connectedNutritionDay?.id ?? null, fitnessIds, rules?.revision ?? null, recentActivityEvidence
+        ])).digest("hex"),
+        adaptiveCoachingRules: rules,
+        recentActivityEvidence,
         ...(connectedNutritionDay ? { connectedNutritionDay } : {}),
         ...(connectedDailyFitness.length ? { connectedDailyFitness } : {}),
         facts: assessment.facts,

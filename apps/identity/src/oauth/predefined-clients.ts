@@ -20,7 +20,7 @@ export interface PredefinedOAuthClientManifest {
 
 /** Predefined client manifest owned by the Identity release. */
 export const predefinedOAuthClientManifest: PredefinedOAuthClientManifest = {
-  version: 7,
+  version: 8,
   clients: [
     {
       clientId: "shape-of-you-web-staging",
@@ -42,6 +42,7 @@ export const predefinedOAuthClientManifest: PredefinedOAuthClientManifest = {
         "daily-recommendation-feedback:write",
         "meal:write",
         "nutrition-target:write",
+        "coaching-rules:write",
         "recovery:write",
         "workout:write"
       ],
@@ -95,7 +96,7 @@ export function resolvePredefinedOAuthClients(
   webRedirectUri: string | undefined,
   manifest: PredefinedOAuthClientManifest = predefinedOAuthClientManifest
 ): readonly OAuthPublicClientInput[] {
-  if (manifest.version !== 7) {
+  if (manifest.version !== predefinedOAuthClientManifest.version) {
     throw new Error("Predefined OAuth client manifest version is unsupported");
   }
   const chatGptUri = parseChatGptRedirectUri(chatGptRedirectUri);

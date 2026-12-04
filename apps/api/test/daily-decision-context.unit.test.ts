@@ -104,6 +104,7 @@ function fixture(connectedData: unknown = null) {
       evidenceChecksum: assessment.evidenceChecksum,
       activeTrainingProgramVersionId: assessment.usedFacts.activeTrainingProgramVersionId,
       trainingNextStep: step,
+      recentTrainingLoads: new Map([[localDate, { value: 30, basisVersion: "fixture-v1" }]]),
       facts: {
         summary,
         coverageReadiness: assessment.usedFacts.coverageReadiness,
@@ -116,9 +117,10 @@ function fixture(connectedData: unknown = null) {
   };
   const currentRecovery = { read: vi.fn().mockResolvedValue(recovery) };
   const trainingService = { getTrainingContext: vi.fn().mockResolvedValue(training) };
+  const coaching = { readAdaptiveRules: vi.fn().mockResolvedValue(null) };
   return {
-    daily, currentRecovery, trainingService,
-    service: new DailyDecisionContextService(daily as never, currentRecovery as never, trainingService as never, connectedData as never)
+    daily, currentRecovery, trainingService, coaching,
+    service: new DailyDecisionContextService(daily as never, currentRecovery as never, trainingService as never, coaching as never, connectedData as never)
   };
 }
 
@@ -155,6 +157,39 @@ describe("daily decision context", () => {
     expect(first.state === "available" && second.state === "available" && first.evidenceChecksum !== second.evidenceChecksum).toBe(true);
   });
 
+  it("includes seven local dates and preserves observed zero and ambiguous or absent minutes", async () => {
+    const observed = (id: string, localDate: string, moderateMinutes: number) => ({
+      id, localDate, provider: "garmin_personal", values: { moderateMinutes }
+    });
+    const connected = {
+      isConfigured: () => true,
+      nutrition: vi.fn().mockResolvedValue({ item: null }),
+      fitness: vi.fn().mockResolvedValue({ items: [
+        observed("before-window", "2026-09-21", 90),
+        observed("start", "2026-09-22", 0),
+        observed("duplicate", "2026-09-22", 0),
+        observed("ambiguous-one", "2026-09-23", 15),
+        observed("ambiguous-two", "2026-09-23", 22),
+        observed("covered", "2026-09-24", 24)
+      ] })
+    };
+    const { service, coaching } = fixture(connected);
+    const rules = { revision: 1, rules: { mode: "adaptive", strengthSessionsMin: 2,
+      strengthSessionsMax: 3, moderateAerobicMinutesTarget: 150, gradualAerobicBuild: true, preserveProgram: true } };
+    coaching.readAdaptiveRules.mockResolvedValue(rules);
+    const result = await service.read();
+    expect(result).toMatchObject({ adaptiveCoachingRules: rules, recentActivityEvidence: [
+      { localDate: "2026-09-22", moderateMinutes: 0 },
+      { localDate: "2026-09-23", moderateMinutes: null },
+      { localDate: "2026-09-24", moderateMinutes: 24 },
+      { localDate: "2026-09-25", moderateMinutes: null },
+      { localDate: "2026-09-26", moderateMinutes: null },
+      { localDate: "2026-09-27", moderateMinutes: null },
+      { localDate: "2026-09-28", moderateMinutes: null, trainingLoad: { value: 30, basisVersion: "fixture-v1" } }
+    ] });
+    expect(connected.fitness).toHaveBeenCalledWith({ fromDate: "2026-09-22", toDate: "2026-09-28" });
+  });
+
   it("fails closed if imported source facts change throughout the consistency check", async () => {
     let version = 0;
     const connected = { isConfigured: () => true, nutrition: vi.fn().mockImplementation(async () => ({ item: { id: String(version++) } })), fitness: vi.fn().mockResolvedValue({ items: [] }) };
@@ -165,7 +200,7 @@ describe("daily decision context", () => {
   it("preserves timezone absence without inventing a local day", async () => {
     const { service, daily, currentRecovery } = fixture();
     daily.readDecisionFacts.mockResolvedValue({ state: "timezone_required", timezone: null });
-    expect(await service.read()).toEqual({ state: "timezone_required", timezone: null });
+    expect(await service.read()).toEqual({ state: "timezone_required", timezone: null, adaptiveCoachingRules: null });
     expect(currentRecovery.read).not.toHaveBeenCalled();
   });
 

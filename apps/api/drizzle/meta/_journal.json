@@ -470,6 +470,13 @@
       "when": 1795946400000,
       "tag": "20261129100000_nutrition_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796365536295,
+      "tag": "20261204062536_adaptive_coaching_rules",
+      "breakpoints": true
     }
   ]
 }

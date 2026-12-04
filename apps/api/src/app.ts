@@ -83,6 +83,7 @@ import { McpAuthorizer } from "./mcp/oauth.js";
 import { registerMcpRoutes } from "./mcp/server.js";
 import { CurrentRecoveryContextService } from "./coaching/current-recovery-context.service.js";
 import { DailyDecisionContextService } from "./coaching/daily-decision-context.service.js";
+import { CoachingService } from "./coaching/coaching.service.js";
 import { BrowserAuth } from "./browser-auth/browser-auth.js";
 import {
   ChatAssistantConversationBindingRepository,
@@ -376,6 +377,7 @@ export async function buildApp(
         personalInsights: app.get(PersonalInsightsService),
         dailyAssessment: app.get(DailyAssessmentService),
         dailyDecisionContext: app.get(DailyDecisionContextService),
+        coaching: app.get(CoachingService),
         currentRecoveryContext: app.get(CurrentRecoveryContextService)
       }
     });

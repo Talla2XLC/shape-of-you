@@ -497,8 +497,31 @@ completion do not impose backend permission. Exact A/B identity and linked
 occurrences remain factual, and missing values remain unknown.
 
 For a full morning report, Coach presents weight and trend, sleep, HRV, resting
-heart rate, Body Battery, recent energy balance, and then nutrition and
-training guidance. `get_recent_energy_balance` and `GET /v1/energy-balance`
+heart rate, Body Battery, recent energy balance, and then nutrition guidance
+and one activity recommendation with a brief rationale. Coach weighs
+subjective wellbeing, muscle-specific recovery, training history, activity load,
+and nutrition. It considers strength A, strength B, cardio, active recovery and
+rest without a fixed weekday. The active program supplies the confirmed A/B
+position, and performed work supplies evidence for progression.
+
+`get_daily_decision_context` returns the authorized Person's current adaptive
+coaching rules and revision, or null when unset. Coach uses the saved strength
+frequency range, moderate aerobic target, gradual-build preference and program
+preservation preference across chats. `set_adaptive_coaching_rules` saves
+explicitly confirmed rules with `coaching-rules:write` and an expected revision.
+An exact retry returns the saved rules. A stale change that would produce
+different rules requires a fresh read.
+
+The context exposes observed activity evidence over seven Person-local dates
+including the report date. Moderate minutes come from unambiguous Garmin daily
+summaries and are never added to workout durations. Unknown minutes stay null.
+Garmin exercise load is available when every deduplicated Garmin activity on
+the date reports it. Comparable relative load can also be available with its
+basis version. Coach uses reported effort, completed strength work and cardio
+duration when measured load is sparse. Today's evidence can still be partial.
+See the [adaptive coaching ADR](../../adr/20261204-persist-adaptive-coaching-rules.md).
+
+`get_recent_energy_balance` and `GET /v1/energy-balance`
 read the seven calendar days preceding the supplied Person-local date.
 Each day compares saved Meal intake with the Garmin daily total and reports
 coverage. Callers can flag known unlogged intake with `incompleteIntakeDates`.

@@ -18,6 +18,7 @@ import { RecoveryRepository } from "../src/storage/recovery-repository.js";
 import { ConnectionCredentialCipher } from "../src/integrations/credential-cipher.js";
 import type { CreateRecoveryObservation, GarminPersonalConnection, ProviderConnectedDayRecord } from "@shape-of-you/contracts";
 import { trackPoolShutdown } from "./support/pool-shutdown.js";
+import { readTrainingBaselineDays } from "../src/training/personal-baseline-history.js";
 
 let closePool: (() => Promise<void>) | undefined;
 let db: DatabaseContext;
@@ -65,6 +66,30 @@ describe("typed connected provider domains", () => {
         for(const [column,value]of [["aerobic_training_effect",6],["anaerobic_training_effect",6],["training_stress_score",10001],["provider_exercise_load",100001],["average_power_watts",10001],["intensity_factor",11],["body_battery_delta",-101]] as const){
             await expect(db.pool.query(`update integration_activity_facts set ${column}=$1 where connection_id=$2`,[value,f.connection.id])).rejects.toThrow();
         }
+    });
+
+    it("projects Garmin exercise load once per activity without mixing it with relative load", async () => {
+        const { connection } = await fixture();
+        for (const [localDate, checksum, load] of [
+            ["2026-11-21", "a", 26], ["2026-11-21", "a", 26], ["2026-11-21", "b", 14],
+            ["2026-11-22", "c", 30], ["2026-11-22", "d", null]
+        ] as const) {
+            await db.pool.query(
+                `insert into integration_activity_facts
+                  (connection_id, person_id, provider_identity, normalized_checksum, occurred_at, local_date,
+                   timezone, name, duration_seconds, source_provider, garmin_attributed,
+                   provider_exercise_load, provider_exercise_load_basis)
+                 values ($1,$2,$3,$4,$5,$6,'Europe/Moscow','Synthetic activity',60,'garmin_personal',true,$7,$8)`,
+                [connection.id, connection.personId, randomUUID(), checksum.repeat(64), `${localDate}T09:00:00Z`, localDate, load,
+                    load === null ? null : "garmin_activity_training_load_v1"]
+            );
+        }
+        const days = await readTrainingBaselineDays(db.pool, connection.personId, "2026-11-16", "2026-11-22");
+        expect(days).toMatchObject([
+            { localDate: "2026-11-21", trainingLoad: null, garminExerciseLoad: 40 },
+            { localDate: "2026-11-22", trainingLoad: null }
+        ]);
+        expect(days[1]).not.toHaveProperty("garminExerciseLoad");
     });
 
     it("imports date-only provider weight without inventing midnight and remains idempotent",async()=>{

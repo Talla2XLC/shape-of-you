@@ -7,6 +7,7 @@ export interface TrainingBaselineDay {
   readonly loadSeriesKey: string | null;
   readonly loadBasis: "relative_training_stress" | null;
   readonly loadBasisVersion: string | null;
+  readonly garminExerciseLoad?: number;
   readonly workoutSessionCount: number;
   readonly externalActivityCount: number;
   readonly incompatibleLoadSources: boolean;
@@ -20,6 +21,7 @@ interface TrainingBaselineRow {
   readonly load_series_key: string | null;
   readonly load_basis: "relative_training_stress" | null;
   readonly load_basis_version: string | null;
+  readonly garmin_exercise_load: string | null;
   readonly workout_session_count: number;
   readonly external_activity_count: number;
   readonly incompatible_load_sources: boolean;
@@ -46,7 +48,10 @@ export async function readTrainingBaselineDays(
               activity.training_load, activity.connection_id,
               activity.training_load_basis,
               activity.training_load_basis_version,
-              activity.normalized_checksum
+              activity.normalized_checksum, activity.source_provider,
+              case when activity.source_provider = 'garmin_personal'
+                and activity.provider_exercise_load_basis = 'garmin_activity_training_load_v1'
+                then activity.provider_exercise_load end as garmin_exercise_load
        from integration_activity_facts activity
        join integration_connections integration_connection
          on integration_connection.id = activity.connection_id
@@ -65,7 +70,7 @@ export async function readTrainingBaselineDays(
      ), deduplicated_activity as (
        select distinct on (local_date, normalized_checksum)
               id, local_date, training_load, connection_id,
-              training_load_basis, training_load_basis_version
+              training_load_basis, training_load_basis_version, source_provider, garmin_exercise_load
        from current_activity
        order by local_date, normalized_checksum, id
      ), activity_daily as (
@@ -101,6 +106,8 @@ export async function readTrainingBaselineDays(
                      filter (where training_load is not null) > 1)
                 as incompatible_load_sources,
               count(*)::int as external_activity_count,
+              case when count(garmin_exercise_load) = count(*) filter (where source_provider = 'garmin_personal')
+                then sum(garmin_exercise_load)::text end as garmin_exercise_load,
               array_agg(id::text order by id) as external_activity_ids
        from deduplicated_activity
        group by local_date
@@ -134,6 +141,7 @@ export async function readTrainingBaselineDays(
             activity.load_series_key,
             activity.load_basis,
             activity.load_basis_version,
+            activity.garmin_exercise_load,
             coalesce(session.workout_session_count, 0)::int as workout_session_count,
             coalesce(activity.external_activity_count, 0)::int as external_activity_count,
             coalesce(activity.incompatible_load_sources, false) as incompatible_load_sources
@@ -151,6 +159,7 @@ export async function readTrainingBaselineDays(
     loadSeriesKey: row.load_series_key,
     loadBasis: row.load_basis,
     loadBasisVersion: row.load_basis_version,
+    ...(row.garmin_exercise_load != null ? { garminExerciseLoad: Number(row.garmin_exercise_load) } : {}),
     workoutSessionCount: row.workout_session_count,
     externalActivityCount: row.external_activity_count,
     incompatibleLoadSources: row.incompatible_load_sources,
