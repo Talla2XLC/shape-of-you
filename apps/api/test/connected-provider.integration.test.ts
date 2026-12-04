@@ -84,7 +84,7 @@ describe("typed connected provider domains", () => {
                     load === null ? null : "garmin_activity_training_load_v1"]
             );
         }
-        const days = await readTrainingBaselineDays(db.pool, connection.personId, "2026-11-16", "2026-11-22");
+        const days = await readTrainingBaselineDays(db.pool, connection.personId, "2026-11-16", "2026-11-22", true);
         expect(days).toMatchObject([
             { localDate: "2026-11-21", trainingLoad: null, garminExerciseLoad: 40 },
             { localDate: "2026-11-22", trainingLoad: null }

@@ -196,8 +196,8 @@ export class TrainingService {
   ) {}
 
   /** Reads bounded owner-consolidated Training history for Coaching. */
-  public listPersonalBaselineDays(from: string, to: string): Promise<readonly TrainingBaselineDay[]> {
-    return this.store.listPersonalBaselineDays(this.personContext.getPersonId(), from, to);
+  public listPersonalBaselineDays(from: string, to: string, includeGarminExerciseLoad = false): Promise<readonly TrainingBaselineDay[]> {
+    return this.store.listPersonalBaselineDays(this.personContext.getPersonId(), from, to, includeGarminExerciseLoad);
   }
 
   /** Creates a shared or Person-private Exercise with its first revision. */
