@@ -29,6 +29,10 @@ observed load and moderate aerobic activity. Training retains authority for
 the program and A/B sequence. Independent Quality and Architecture Review
 passed. See the [accepted ADR](../adr/20261204-persist-adaptive-coaching-rules.md).
 
+Identity now gives expired OAuth consent requests a restart page. The
+PostgreSQL integration suite covers submitting an expired form and completing
+a fresh reconnect with the full connector scope set and refresh token.
+
 ### 2026-11-30 — Workout history and contextual coaching
 
 TASK-0187 keeps incomplete workout reports readable and orders recent history

@@ -203,6 +203,9 @@ redirects without inheriting the consent form's `form-action` restriction.
 The callback allowlist remains exact. The handoff document permits only its
 nonce-bound script and same-origin form actions; it contains no authorization
 code, callback state, or tokens.
+When the provider cannot recover an expired or missing interaction, Identity
+returns a non-cacheable 410 page that directs the user to start a new connection
+from the app. A new consent request uses its own interaction and binding.
 See the [consent navigation ADR](../../adr/20261006-complete-consent-through-same-origin-navigation.md).
 
 The first general browser UI is an edge-served static Nuxt client. Enrollment,

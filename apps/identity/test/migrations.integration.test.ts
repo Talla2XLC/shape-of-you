@@ -54,6 +54,7 @@ import { createOAuthProviderAdapterFactory } from "../src/oauth/provider-adapter
 import { OAuthRequestContext } from "../src/oauth/request-context.js";
 import { OAuthRuntime } from "../src/oauth/runtime.js";
 import { OAuthBrowserUi } from "../src/oauth/browser-ui.js";
+import { predefinedOAuthClientPolicies } from "../src/oauth/predefined-clients.js";
 
 interface MigrationJournalEntry {
   readonly tag: string;
@@ -1739,6 +1740,12 @@ describe("Identity migration chain", () => {
     const resource = "https://api.runtime.example.test/mcp";
     const chatGptRedirectUri = "https://chatgpt.com/connector/oauth/runtime-callback";
     const webRedirectUri = "https://staging.shape-of-you.ru/api/browser-auth/callback";
+    const connectorScopes = predefinedOAuthClientPolicies.find(
+      client => client.clientId === "shape-of-you-chatgpt-staging"
+    )!.allowedScopes;
+    const connectorResourceScopes = connectorScopes.filter(
+      scope => scope !== "openid" && scope !== "offline_access"
+    );
     const accountId = randomUUID();
     const subject = randomUUID();
     const credentialId = randomUUID();
@@ -2456,6 +2463,13 @@ describe("Identity migration chain", () => {
         sessionsBeforeStaleCookie.rows[0]?.count
       );
 
+      await clients.reconcilePublicClient({
+        clientId: "chatgpt-runtime",
+        displayName: "ChatGPT runtime",
+        redirectUris: [chatGptRedirectUri],
+        allowedScopes: connectorScopes,
+        refreshTokensEnabled: true
+      });
       const repeatVerifier = "R".repeat(43);
       const repeatChallenge = createHash("sha256")
         .update(repeatVerifier)
@@ -2468,6 +2482,7 @@ describe("Identity migration chain", () => {
           code_challenge: repeatChallenge,
           id_token_hint: tokenBody.id_token,
           prompt: "consent",
+          scope: connectorScopes.join(" "),
           state: "repeat-runtime-state"
         }),
         {
@@ -2515,7 +2530,52 @@ describe("Identity migration chain", () => {
       expect(reconnectResume.status, reconnectResumeBody).toBe(303);
       applyCookies(reconnectResume);
       const reconnectConsentLocation = reconnectResume.headers.get("location");
-      const repeatedCallback = await completeConsent(reconnectConsentLocation!);
+      const staleConsentAuthorization = await fetch(
+        authorizationUrl({
+          code_challenge: repeatChallenge,
+          prompt: "consent",
+          state: "expired-consent-runtime-state"
+        }),
+        { headers: { cookie: cookieHeader() }, redirect: "manual" }
+      );
+      expect(staleConsentAuthorization.status).toBe(303);
+      const staleConsentLocation = staleConsentAuthorization.headers.get("location")!;
+      expect(staleConsentLocation).toMatch(/^\/oauth\/interaction\/[A-Za-z0-9_-]{43}$/);
+      const currentConsentCookies = new Map(cookies);
+      applyCookies(staleConsentAuthorization);
+      const staleConsentPage = await fetch(new URL(staleConsentLocation, issuer), {
+        headers: { cookie: cookieHeader() }
+      });
+      expect(staleConsentPage.status).toBe(200);
+      expect(await staleConsentPage.text()).toContain("Authorize access");
+      await pool.query(
+        `update oauth_interactions
+            set created_at = now() - interval '11 minutes',
+                expires_at = now() - interval '1 minute'
+          where credential_hash = $1`,
+        [createHash("sha256").update(staleConsentLocation.split("/").at(-1)!).digest()]
+      );
+      const staleConsent = await fetch(new URL(`${staleConsentLocation}/consent`, issuer), {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: cookieHeader(),
+          origin: issuer
+        },
+        body: new URLSearchParams({ action: "allow", csrfToken: currentCsrfToken }),
+        redirect: "manual"
+      });
+      expect(staleConsent.status).toBe(410);
+      expect(staleConsent.headers.get("cache-control")).toBe("no-store");
+      expect(staleConsent.headers.get("location")).toBeNull();
+      expect(await staleConsent.text()).toContain("Return to the app and start the connection again.");
+      cookies.clear();
+      currentConsentCookies.forEach((value, name) => cookies.set(name, value));
+      const repeatedCallback = await completeConsent(reconnectConsentLocation!, "allow", chatGptRedirectUri, [
+        "Read your profile",
+        "Keep this connection active",
+        "Update your adaptive coaching rules"
+      ]);
       expect(repeatedCallback.searchParams.get("state")).toBe("repeat-runtime-state");
       const repeatedCode = repeatedCallback.searchParams.get("code");
       expect(repeatedCode).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -2544,9 +2604,9 @@ describe("Identity migration chain", () => {
       expect(repeatedAccessPayload).toMatchObject({
         aud: resource,
         client_id: "chatgpt-runtime",
-        scope: "person:read",
         sub: accountId
       });
+      expect(String(repeatedAccessPayload.scope).split(" ").sort()).toEqual([...connectorResourceScopes].sort());
       expect(repeatedAccessPayload.iat).toEqual(expect.any(Number));
       expect(repeatedAccessPayload.exp).toEqual(expect.any(Number));
       expect(
@@ -2585,9 +2645,9 @@ describe("Identity migration chain", () => {
       expect(refreshedAccessPayload).toMatchObject({
         aud: resource,
         client_id: "chatgpt-runtime",
-        scope: "person:read",
         sub: accountId
       });
+      expect(String(refreshedAccessPayload.scope).split(" ").sort()).toEqual([...connectorResourceScopes].sort());
       expect(refreshedAccessPayload.iat).toEqual(expect.any(Number));
       expect(refreshedAccessPayload.exp).toEqual(expect.any(Number));
       expect(

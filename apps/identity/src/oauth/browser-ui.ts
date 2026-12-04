@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { errors } from "oidc-provider";
 import { z } from "zod";
 
 import {
@@ -42,18 +43,24 @@ export class OAuthBrowserUi {
     response.setHeader("cache-control", "no-store");
     const interactionCredential = match[1]!;
     const actionRoute = match[2];
-    if ((request.method ?? "GET") === "GET" && actionRoute === undefined) {
-      await this.render(request, response, interactionCredential);
-      return true;
-    }
-    if (
-      (request.method ?? "GET") === "POST" &&
-      (actionRoute === "login" || actionRoute === "consent")
-    ) {
-      if (request.headers.origin !== this.dependencies.publicOrigin) {
-        throw new IdentityAuthenticationError(403, "invalid_origin", "Request Origin is not allowed");
+    try {
+      if ((request.method ?? "GET") === "GET" && actionRoute === undefined) {
+        await this.render(request, response, interactionCredential);
+        return true;
       }
-      await this.submit(request, response, interactionCredential, actionRoute);
+      if (
+        (request.method ?? "GET") === "POST" &&
+        (actionRoute === "login" || actionRoute === "consent")
+      ) {
+        if (request.headers.origin !== this.dependencies.publicOrigin) {
+          throw new IdentityAuthenticationError(403, "invalid_origin", "Request Origin is not allowed");
+        }
+        await this.submit(request, response, interactionCredential, actionRoute);
+        return true;
+      }
+    } catch (error) {
+      if (!(error instanceof errors.SessionNotFound)) throw error;
+      writeUnavailableInteraction(response);
       return true;
     }
     response.writeHead(405, { allow: actionRoute ? "POST" : "GET" });
@@ -184,6 +191,18 @@ export class OAuthBrowserUi {
     });
     response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Continue · Shape of You</title></head><body><p>Returning to your app…</p><a href="${escapeHtml(resume.href)}">Continue</a><script nonce="${nonce}">location.replace(${JSON.stringify(resume.href)})</script></body></html>`);
   }
+}
+
+function writeUnavailableInteraction(response: ServerResponse): void {
+  response.writeHead(410, {
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "content-type": "text/html; charset=utf-8",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY"
+  });
+  response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Connection request unavailable · Shape of You</title></head><body><main><h1>Connection request unavailable</h1><p>This authorization request has expired or is no longer available. Return to the app and start the connection again.</p></main></body></html>`);
 }
 
 async function optionalSession(
