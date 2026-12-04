@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import { and, asc, desc, eq, gte, isNull, lte, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lt, lte, notExists, or, sql } from "drizzle-orm";
 
 import type {
   AdaptiveCoachingRulesSnapshot,
+  ChangeCoachingSettings,
+  CoachingSettingsHistory,
+  CoachingSettingsReceipt,
+  CoachingSettingsSnapshot,
   CoachingRecommendation,
   CoachingRecommendationDecision,
   CoachingRecommendationHistory,
@@ -12,6 +16,7 @@ import type {
   CreateCoachingRecommendationDecision,
   CreateTrainingAdjustmentRecommendation,
   ListCoachingRecommendationsQuery,
+  ReadCoachingSettingsHistory,
   SetAdaptiveCoachingRules,
   TrainingAdjustmentRecommendationDetail
 } from "@shape-of-you/contracts";
@@ -19,6 +24,7 @@ import type {
 import type { DatabaseContext } from "../database/context.js";
 import {
   adaptiveCoachingRules,
+  coachingSettingsJournal,
   coachingPolicies,
   coachingPolicyVersions,
   coachingRecommendationDecisions,
@@ -44,6 +50,12 @@ import {
   type CoachingPolicyParameters
 } from "../domain/coaching.js";
 import { ConflictError, DomainValidationError, NotFoundError } from "../domain/errors.js";
+import {
+  CoachingSettingsRejectionError,
+  editCoachingPreferences,
+  legacyAdaptiveRules,
+  nextCoachingSettingsRevision
+} from "../domain/coaching-settings.js";
 import {
   lockPersonEvidenceMutation,
   type DatabaseTransaction
@@ -74,6 +86,12 @@ export interface CoachingStore {
   readAdaptiveRules(personId: string): Promise<AdaptiveCoachingRulesSnapshot | null>;
   /** Saves the confirmed rules or rejects a conflicting revision. */
   setAdaptiveRules(personId: string, input: SetAdaptiveCoachingRules): Promise<AdaptiveCoachingRulesSnapshot>;
+  /** Reads the current profile, including its shared compare-and-set revision. */
+  readSettings(personId: string): Promise<CoachingSettingsSnapshot>;
+  /** Commits the requested Person-owned edits once, returning the original stored receipt on replay. */
+  changeSettings(personId: string, input: ChangeCoachingSettings): Promise<CoachingSettingsReceipt>;
+  /** Lists effective changes or reads an exact command receipt under the same Person boundary. */
+  readSettingsHistory(personId: string, query: ReadCoachingSettingsHistory): Promise<CoachingSettingsHistory>;
   registerPolicyVersion(input: RegisterCoachingPolicyVersion): Promise<string>;
   createTrainingAdjustment(
     personId: string,
@@ -109,15 +127,33 @@ type RecommendationRow = typeof coachingRecommendations.$inferSelect;
 type DetailRow = typeof coachingTrainingAdjustmentDetails.$inferSelect;
 type DecisionRow = typeof coachingRecommendationDecisions.$inferSelect;
 
-function adaptiveRulesSnapshot(
-  row: Omit<typeof adaptiveCoachingRules.$inferSelect, "personId">
-): AdaptiveCoachingRulesSnapshot {
+function settingsSnapshot(row: typeof adaptiveCoachingRules.$inferSelect | undefined): CoachingSettingsSnapshot {
+  if (!row) return { revision: null, adaptiveRules: null, preferences: {} };
   const { revision, mode, strengthSessionsMin, strengthSessionsMax,
-    moderateAerobicMinutesTarget, gradualAerobicBuild, preserveProgram } = row;
+    moderateAerobicMinutesTarget, gradualAerobicBuild, preserveProgram, preferences } = row;
+  if (mode === null) return { revision, adaptiveRules: null, preferences };
+  if (strengthSessionsMin === null || strengthSessionsMax === null || moderateAerobicMinutesTarget === null ||
+    gradualAerobicBuild === null || preserveProgram === null) {
+    throw new Error("Stored adaptive rule block is incomplete");
+  }
   return {
     revision,
-    rules: { mode, strengthSessionsMin, strengthSessionsMax,
-      moderateAerobicMinutesTarget, gradualAerobicBuild, preserveProgram }
+    adaptiveRules: { mode, strengthSessionsMin, strengthSessionsMax,
+      moderateAerobicMinutesTarget, gradualAerobicBuild, preserveProgram },
+    preferences
+  };
+}
+
+function commandReceipt(row: typeof coachingSettingsJournal.$inferSelect): CoachingSettingsReceipt {
+  if (row.idempotencyKey === null || row.before === null || row.edits === null) {
+    throw new Error("Stored settings command receipt is incomplete");
+  }
+  return {
+    outcome: row.changed ? "applied" : "unchanged",
+    idempotencyKey: row.idempotencyKey,
+    expectedRevision: row.before.revision,
+    edits: row.edits,
+    settings: row.after
   };
 }
 
@@ -130,10 +166,14 @@ export class CoachingRepository implements CoachingStore {
 
   /** Reads the current rules for the given Person, or null when unset. */
   public async readAdaptiveRules(personId: string): Promise<AdaptiveCoachingRulesSnapshot | null> {
-    const row = await this.database.db.query.adaptiveCoachingRules.findFirst({
+    return legacyAdaptiveRules(await this.readSettings(personId));
+  }
+
+  /** {@inheritDoc CoachingStore.readSettings} */
+  public async readSettings(personId: string): Promise<CoachingSettingsSnapshot> {
+    return settingsSnapshot(await this.database.db.query.adaptiveCoachingRules.findFirst({
       where: eq(adaptiveCoachingRules.personId, personId)
-    });
-    return row ? adaptiveRulesSnapshot(row) : null;
+    }));
   }
 
   /** Serializes Person-owned changes and treats exact retries as successful reads. */
@@ -147,17 +187,87 @@ export class CoachingRepository implements CoachingStore {
       const row = await transaction.query.adaptiveCoachingRules.findFirst({
         where: eq(adaptiveCoachingRules.personId, personId)
       });
-      const current = row ? adaptiveRulesSnapshot(row) : null;
+      const before = settingsSnapshot(row);
+      const current = legacyAdaptiveRules(before);
       if (current && isDeepStrictEqual(current.rules, input.rules)) return current;
       if (input.expectedRevision !== (current?.revision ?? null)) {
         throw new ConflictError("Adaptive coaching rules revision has changed");
       }
 
-      const values = { ...input.rules, revision: (current?.revision ?? 0) + 1 };
-      await transaction.insert(adaptiveCoachingRules).values({ ...values, personId })
-        .onConflictDoUpdate({ target: adaptiveCoachingRules.personId, set: values });
-      return adaptiveRulesSnapshot(values);
+      const values = { ...input.rules, revision: nextCoachingSettingsRevision(before.revision) };
+      const [saved] = await transaction.insert(adaptiveCoachingRules).values({ ...values, personId })
+        .onConflictDoUpdate({ target: adaptiveCoachingRules.personId, set: values }).returning();
+      const after = settingsSnapshot(saved);
+      const result = legacyAdaptiveRules(after);
+      if (!result) throw new Error("Adaptive rule write did not return the saved block");
+      await transaction.insert(coachingSettingsJournal).values({
+        personId, revision: result.revision, changed: true, source: "legacy_mcp", before, after, recordedAt: this.clock()
+      });
+      return result;
     });
+  }
+
+  /** {@inheritDoc CoachingStore.changeSettings} */
+  public changeSettings(personId: string, input: ChangeCoachingSettings): Promise<CoachingSettingsReceipt> {
+    const edits = [...input.edits].sort((a, b) => a.key.localeCompare(b.key, "en"));
+    return this.database.db.transaction(async transaction => {
+      await lockPersonEvidenceMutation(transaction, personId);
+      const previous = await transaction.query.coachingSettingsJournal.findFirst({
+        where: and(eq(coachingSettingsJournal.personId, personId), eq(coachingSettingsJournal.idempotencyKey, input.idempotencyKey))
+      });
+      if (previous) {
+        if (previous.before?.revision !== input.expectedRevision || !isDeepStrictEqual(previous.edits, edits)) {
+          throw new CoachingSettingsRejectionError("idempotency_key_reused");
+        }
+        return commandReceipt(previous);
+      }
+
+      const before = settingsSnapshot(await transaction.query.adaptiveCoachingRules.findFirst({
+        where: eq(adaptiveCoachingRules.personId, personId)
+      }));
+      if (input.expectedRevision !== before.revision) throw new CoachingSettingsRejectionError("stale_revision");
+      const preferences = editCoachingPreferences(before.preferences, edits);
+      const changed = !isDeepStrictEqual(before.preferences, preferences);
+      let after = before;
+      if (changed) {
+        const values = { revision: nextCoachingSettingsRevision(before.revision), preferences };
+        const [saved] = await transaction.insert(adaptiveCoachingRules).values({ personId, ...values })
+          .onConflictDoUpdate({ target: adaptiveCoachingRules.personId, set: values }).returning();
+        after = settingsSnapshot(saved);
+      }
+      if (after.revision === null) throw new Error("Settings write did not return a persisted revision");
+      const [receipt] = await transaction.insert(coachingSettingsJournal).values({
+        personId, revision: after.revision, changed, source: "mcp", before, after, recordedAt: this.clock(),
+        idempotencyKey: input.idempotencyKey, edits
+      }).returning();
+      if (!receipt) throw new Error("Settings write did not return a persisted receipt");
+      return commandReceipt(receipt);
+    });
+  }
+
+  /** {@inheritDoc CoachingStore.readSettingsHistory} */
+  public async readSettingsHistory(personId: string, query: ReadCoachingSettingsHistory): Promise<CoachingSettingsHistory> {
+    const owned = eq(coachingSettingsJournal.personId, personId);
+    if (query.idempotencyKey !== undefined) {
+      const row = await this.database.db.query.coachingSettingsJournal.findFirst({
+        where: and(owned, eq(coachingSettingsJournal.idempotencyKey, query.idempotencyKey))
+      });
+      return { state: "receipt", receipt: row ? commandReceipt(row) : null };
+    }
+    const limit = query.limit ?? 20;
+    const rows = await this.database.db.select().from(coachingSettingsJournal)
+      .where(and(owned, eq(coachingSettingsJournal.changed, true),
+        query.beforeRevision === undefined ? undefined : lt(coachingSettingsJournal.revision, query.beforeRevision)))
+      .orderBy(desc(coachingSettingsJournal.revision))
+      .limit(limit + 1);
+    const page = rows.slice(0, limit);
+    return {
+      state: "history",
+      items: page.map(row => ({
+        source: row.source, recordedAt: row.recordedAt.toISOString(), before: row.before, after: row.after
+      })),
+      nextBeforeRevision: rows[limit] ? (page.at(-1)?.revision ?? null) : null
+    };
   }
 
   public registerPolicyVersion(input: RegisterCoachingPolicyVersion): Promise<string> {

@@ -477,6 +477,13 @@
       "when": 1796365536295,
       "tag": "20261204062536_adaptive_coaching_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796390926487,
+      "tag": "20261204132846_coaching_settings",
+      "breakpoints": true
     }
   ]
 }

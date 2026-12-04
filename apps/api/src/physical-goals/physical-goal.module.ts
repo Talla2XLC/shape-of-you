@@ -6,6 +6,7 @@ import { PhysicalGoalService } from "./physical-goal.service.js";
 /** Encapsulates versioned PhysicalGoal commands and queries. */
 @Module({
   controllers: [PhysicalGoalController],
-  providers: [PhysicalGoalService]
+  providers: [PhysicalGoalService],
+  exports: [PhysicalGoalService]
 })
 export class PhysicalGoalModule {}

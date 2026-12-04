@@ -614,6 +614,55 @@ describe("API migration chain", () => {
     }
   });
 
+  it("preserves existing Coaching rules and records the observed revision as the migration baseline", async () => {
+    const databaseName = "shape_of_you_coaching_settings_upgrade";
+    const adminPool = new Pool({ connectionString: container.getConnectionUri() });
+    try {
+      await adminPool.query(`create database ${databaseName}`);
+    } finally {
+      await adminPool.end();
+    }
+
+    const url = databaseUrl(databaseName);
+    const migrationIndex = journal.entries.findIndex(entry => entry.tag === "20261204132846_coaching_settings");
+    expect(migrationIndex).toBeGreaterThan(0);
+    await writeFile(path.join(priorMigrationsFolder, "meta", "_journal.json"), JSON.stringify({
+      ...journal, entries: journal.entries.slice(0, migrationIndex)
+    }));
+    const database = createDatabase(databaseConfig(url));
+    try {
+      await migrate(database.db, { migrationsFolder: priorMigrationsFolder });
+      const personId = "00000000-0000-4000-8000-000000000731";
+      await database.pool.query("insert into persons (id, kind, status) values ($1, 'real', 'active')", [personId]);
+      await database.pool.query(
+        `insert into adaptive_coaching_rules (person_id, revision, mode, strength_sessions_min, strength_sessions_max,
+             moderate_aerobic_minutes_target, gradual_aerobic_build, preserve_program)
+         values ($1, 7, 'adaptive', 2, 3, 150, true, true)`, [personId]
+      );
+      await runMigrations(url);
+      const profile = await database.pool.query(
+        "select revision, strength_sessions_min, strength_sessions_max, preferences from adaptive_coaching_rules where person_id = $1", [personId]
+      );
+      expect(profile.rows).toEqual([{ revision: 7, strength_sessions_min: 2, strength_sessions_max: 3, preferences: {} }]);
+      const history = await database.pool.query(
+        'select revision, source, "before", "after" from coaching_settings_journal where person_id = $1', [personId]
+      );
+      expect(history.rows).toEqual([{
+        revision: 7, source: "migration", before: null,
+        after: { revision: 7, adaptiveRules: { mode: "adaptive", strengthSessionsMin: 2, strengthSessionsMax: 3,
+          moderateAerobicMinutesTarget: 150, gradualAerobicBuild: true, preserveProgram: true }, preferences: {} }
+      }]);
+      await expect(database.pool.query(
+        "update adaptive_coaching_rules set revision = 8 where person_id = $1", [personId]
+      )).rejects.toMatchObject({ constraint: "coach_settings_revision_has_journal" });
+      await expect(database.pool.query(
+        "update adaptive_coaching_rules set mode = null where person_id = $1", [personId]
+      )).rejects.toMatchObject({ constraint: "adaptive_coaching_rules_complete_block" });
+    } finally {
+      await database.pool.end();
+    }
+  });
+
   it("backfills v1 daily evidence before Recovery erasure removes the legacy snapshot", async () => {
     const databaseName = "shape_of_you_daily_evidence_upgrade";
     const adminPool = new Pool({ connectionString: container.getConnectionUri() });

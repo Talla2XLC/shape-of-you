@@ -504,13 +504,36 @@ and nutrition. It considers strength A, strength B, cardio, active recovery and
 rest without a fixed weekday. The active program supplies the confirmed A/B
 position, and performed work supplies evidence for progression.
 
-`get_daily_decision_context` returns the authorized Person's current adaptive
-coaching rules and revision, or null when unset. Coach uses the saved strength
-frequency range, moderate aerobic target, gradual-build preference and program
-preservation preference across chats. `set_adaptive_coaching_rules` saves
-explicitly confirmed rules with `coaching-rules:write` and an expected revision.
-An exact retry returns the saved rules. A stale change that would produce
-different rules requires a fresh read.
+`get_daily_decision_context` returns the authorized Person's current Coaching
+settings and active `PhysicalGoal` versions alongside the daily facts. The
+settings remain readable when the timezone is unknown. A failed goal read is
+reported as unavailable, distinct from an empty active goal list. Coach uses
+the current preferences, goals and available time across chats. Goal versions
+remain owned by Physical State, and Training owns the program and A/B position.
+
+`get_coaching_settings` reads the current profile and its shared revision.
+`change_coaching_settings` atomically adds, replaces or removes typed Coaching
+preferences with `coaching-rules:write`. These cover fitness priorities, how
+cardio fits into the program, activity modalities, local recovery and the
+energy deficit from cardio. A direct, unambiguous instruction to remember,
+change or remove a lasting preference authorizes the corresponding edit. A
+statement about today's plans or wellbeing applies to today's context.
+
+`get_coaching_settings_history` lists effective changes newest first and
+supports verification of a command by its original idempotency key. A receipt
+includes the submitted edits and resulting revision. An exact retry returns
+the original receipt. Read the current profile to see whether a newer edit
+has superseded it. Removing a preference clears its current value and
+retains the change in history. Coach reports a specific rejection or states
+that a write outcome remains unverified when readback is inconclusive.
+
+The legacy `adaptiveCoachingRules` field and `set_adaptive_coaching_rules`
+tool retain their existing shapes. This command edits the adaptive block
+only. Its strength frequency range, moderate aerobic target, gradual-build
+preference and program preservation preference use the shared revision.
+An exact retry returns the saved block. A stale change that would produce
+different rules requires a fresh read. See the [Coaching settings
+ADR](../../adr/20261204-evolve-person-coaching-settings.md).
 
 The context exposes observed activity evidence over seven Person-local dates
 including the report date. Moderate minutes come from unambiguous Garmin daily

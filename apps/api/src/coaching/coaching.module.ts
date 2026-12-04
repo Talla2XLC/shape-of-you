@@ -11,6 +11,7 @@ import { WeightMeasurementModule } from "../weight-measurements/weight-measureme
 import { DailyContextNoteModule } from "../daily-context-notes/daily-context-note.module.js";
 import { CurrentRecoveryContextService } from "./current-recovery-context.service.js";
 import { DailyDecisionContextService } from "./daily-decision-context.service.js";
+import { PhysicalGoalModule } from "../physical-goals/physical-goal.module.js";
 
 /** Coaching recommendation and decision module. */
 @Module({
@@ -19,7 +20,8 @@ import { DailyDecisionContextService } from "./daily-decision-context.service.js
     TrainingModule,
     NutritionModule,
     WeightMeasurementModule,
-    DailyContextNoteModule
+    DailyContextNoteModule,
+    PhysicalGoalModule
   ],
   controllers: [CoachingController, DailyAssessmentController],
   providers: [CoachingService, DailyAssessmentService, CurrentRecoveryContextService, DailyDecisionContextService],

@@ -47,6 +47,13 @@ import {
   DailyContextNoteListSchema,
   DailyAssessmentResultSchema,
   DailyDecisionContextResultSchema,
+  ChangeCoachingSettingsSchema,
+  CoachingSettingsHistorySchema,
+  CoachingSettingsReceiptSchema,
+  CoachingSettingsSnapshotSchema,
+  ReadCoachingSettingsHistorySchema,
+  type ChangeCoachingSettings,
+  type ReadCoachingSettingsHistory,
   AdaptiveCoachingRulesSnapshotSchema,
   SetAdaptiveCoachingRulesSchema,
   type SetAdaptiveCoachingRules,
@@ -144,6 +151,7 @@ import {
 
 import type { RequestPersonContext } from "../application/person-context.js";
 import { publishMcpInputSchema, publishMcpOutputSchema } from "./published-input-schema.js";
+import { CoachingSettingsRejectionError, type CoachingSettingsRejection } from "../domain/coaching-settings.js";
 import { connectorWorkoutV2Schema } from "./workout-input-schema.js";
 import { deriveLocalDate } from "../domain/weight-measurement.js";
 import { WORKOUT_FIRST_REPORT_SOURCE } from "../domain/training.js";
@@ -220,7 +228,7 @@ interface McpServices {
   >;
   readonly currentRecoveryContext: Pick<CurrentRecoveryContextService, "read">;
   readonly dailyDecisionContext?: Pick<DailyDecisionContextService, "read">;
-  readonly coaching?: Pick<CoachingService, "setAdaptiveRules">;
+  readonly coaching?: Pick<CoachingService, "setAdaptiveRules" | "readSettings" | "changeSettings" | "readSettingsHistory">;
 }
 
 /** Dependencies required by the API-owned stateless MCP transport adapter. */
@@ -323,7 +331,14 @@ const morningEnergyGuidance =
 
 const morningActivityGuidance =
   "In every full morning report, recommend one concrete activity for today and briefly explain why. Read get_daily_decision_context for the current Person facts and saved adaptive coaching rules. Consider strength A, strength B, cardio, active recovery and rest without a fixed weekday or a default priority. Weigh sleep, HRV, resting heart rate and Body Battery relative to available baselines, subjective wellbeing, muscle-specific recovery, recent strength and cardio history, seven-day training load, nutrition and estimated energy balance. Use get_training_context_v2 and list_daily_context_notes when relevant details are missing, and use direct user reports. Missing or stale measurements stay unknown; ask only when the answer materially changes the recommendation. " +
-  "Apply the stored strength range, aerobic minute target and gradual-build preference over seven local dates as guidance. Sum only observed moderate daily minutes, report how many dates have evidence, and never add workout duration to those daily totals. Today's imported evidence can still be partial. Combine measured loads only when their basis versions match. When load readings are sparse, use the same seven days of completed strength work, reported effort and cardio duration to describe accumulated demand. Count linked watch and manual records once. Use the confirmed next A/B position when the user has chosen to preserve the program. Cardio, active recovery and rest leave the strength sequence in place. Base progression on performed work. Explain an objective reason before proposing any change to an approved workout and use the existing confirmed program save for that change. A daily suggestion is neither a completed workout nor a program edit. ";
+  "Use active physical goals as factual intent, stored Coaching preferences and today's available time, venue and equipment. Treat a preferred modality as context, not a requirement, and avoid modalities marked avoid_by_default unless asked or a one-off exception is agreed. When saved, consider standalone cardio as its own session, require local evidence for muscle recovery even if Garmin metrics are good, and avoid an unnecessary extra energy deficit from cardio. Never infer complete local recovery from wearable metrics alone. " +
+  "Apply the stored strength range, aerobic minute target and gradual-build preference over seven local dates as guidance. Sum only observed moderate daily minutes, report how many dates have evidence, and never add workout duration to those daily totals. Today's imported evidence can still be partial. Combine measured loads only when their basis versions match. When load readings are sparse, use the same seven days of completed strength work, reported effort and cardio duration to describe accumulated demand. Count linked watch and manual records once. Use the confirmed next A/B position when the user has chosen to preserve the program. Cardio, active recovery and rest leave the strength sequence in place. Base progression on performed sets, weights and repetitions. Explain an objective reason before proposing any change to an approved workout and use the existing confirmed program save for that change. A daily suggestion is neither a completed workout nor a program edit. ";
+
+const coachingSettingsGuidance =
+  "When the user directly and unambiguously asks to remember, change or remove a permanent Coaching preference, read get_coaching_settings and use change_coaching_settings for the exact authorized change. This instruction already confirms the change. A report of today's plan, discomfort, location or available time is not a permanent preference. Ask only when the intended preference is ambiguous or conflicts with another saved constraint. Use owning-domain contracts for PhysicalGoal, Training, Nutrition and timezone; do not turn an unsupported request into a different saved preference. Never claim that a preference was saved in ChatGPT memory as a substitute for this profile. ";
+
+const coachingSettingsVerification =
+  "Look up the original idempotency key with get_coaching_settings_history and read get_coaching_settings. Compare the receipt's starting revision and edits with the submitted change. A matching receipt verifies the original command. If the current revision is newer, check whether its requested values still apply before describing them as current. If a successful receipt lookup returns no receipt and the original revision still holds, retry the same command once with its original key and edits. If verification fails or remains inconclusive, say naturally that you could not verify the save. ";
 
 const mealWriteResultContent = coachResultContent(
   nutritionReportingGuidance +
@@ -565,7 +580,7 @@ export const MCP_OPERATIONAL_INSTRUCTIONS =
   "There are no training-count, mandatory RIR, Recovery-score, fixed-increment, percentage, next-A/B or completed-day/week eligibility rules for Coach decisions and the universal confirmed program save. Progression increments and cadence are program facts you can discuss and change with consent. Legacy progression tools are compatibility-only, not today's permission. " +
   rollingTrainingChoiceGuidance +
   "Do not impose a home/gym hybrid without user preference or consent or treat a discussed program as accepted. Keep a stable exercise structure for progression; distinguish measured sets from program targets and qualitative effort. Venue changes do not transfer working weights across different mechanisms. " +
-  trainingProgramConfirmationPolicy + workoutV2RoutingPolicy + MCP_RECOVERY_RETRY_POLICY + nutritionReportingGuidance + morningEnergyGuidance + morningActivityGuidance +
+  trainingProgramConfirmationPolicy + workoutV2RoutingPolicy + MCP_RECOVERY_RETRY_POLICY + nutritionReportingGuidance + morningEnergyGuidance + morningActivityGuidance + coachingSettingsGuidance +
   "A direct routine fact report or correction authorizes recording without another question. Preserve qualitative effort in notes without inventing numeric RIR; gym arrival is planning, not performed sets. Unknown optional measurements remain null or partial. For corrections, read the current record when needed to preserve untouched fields and append its replacement. A successful owning-domain result verifies the write; read again for requested totals, changed context, uncertainty or conflict, not as a compulsory ritual. An uncertain write outcome must be checked before retry to avoid duplicates. " +
   "Recovery observations retain exact metric meaning, time, units and manual versus account provenance. A 0..100 sleep_score is not 1..5 sleepQuality. Labelled nightly HRV differs from a seven-day average; retain unsupported labels or resleep with unknown duration as general notes. Save independent reported facts even when another fails. Do not invent a check-in, medical diagnosis or unknown duration. " +
   "Preserve whether reported food weights are raw or cooked; do not silently choose a cooking basis. State a necessary assumption or clarify when the difference materially changes a useful correction. " +
@@ -743,7 +758,8 @@ function createServer(
           error.message,
           error.oauthError,
           metadataUrl,
-          definition.scope
+          definition.scope,
+          isCoachingSettingsTool(definition.tool.name)
         );
       }
       if (definition.write && failureStage === "present") {
@@ -790,6 +806,22 @@ function createServer(
           ...safeDatabaseFailureCode(error)
         }, "MCP fact write failed");
         return recoveryContextWriteErrorResult(definition.tool.name, "write_failed", diagnosticId);
+      }
+      if (error instanceof CoachingSettingsRejectionError && isCoachingSettingsTool(definition.tool.name)) {
+        return coachingSettingsRejectedResult(error.reason, error.key);
+      }
+      if (definition.tool.name === "set_adaptive_coaching_rules") {
+        if (error instanceof ConflictError) return coachingSettingsRejectedResult("stale_revision");
+        if (error instanceof DomainValidationError) {
+          return errorResult(coachFailureResultContent(
+            "The maximum number of strength sessions was lower than the minimum. The existing adaptive rules still apply."
+          ), { outcome: "not_saved", reason: "invalid_strength_range" });
+        }
+      }
+      if (isCoachingSettingsTool(definition.tool.name) && !definition.write) {
+        return errorResult(coachFailureResultContent(
+          "The requested Coaching settings or change history could not be read. Say which information is unavailable; a failed read leaves an uncertain change unverified."
+        ), { outcome: "unknown", reason: "read_failed" });
       }
       if (
         definition.tool.name === "correct_meal" &&
@@ -1307,7 +1339,7 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
     ),
     defineTool(
       "get_daily_decision_context",
-      "Read current Person-local facts, Recovery observations, seven-day activity evidence, stored Training options and adaptive coaching rules. Use this for full morning reports. Coach interprets the facts and chooses the activity.",
+      "Read current Person-local facts, Recovery observations, seven-day activity evidence, stored Training options, active physical goals and Coaching settings. Use this for full morning reports. Coach interprets the facts and chooses the activity.",
       emptyObjectSchema("GetDailyDecisionContextInput"),
       DailyDecisionContextResultSchema,
       false,
@@ -1315,16 +1347,51 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       () => services.dailyDecisionContext?.read() ?? Promise.reject(new Error("Daily decision context service is unavailable")),
       () => dailyDecisionContextGuidance
     ),
-    ...(services.coaching ? [defineTool(
-      "set_adaptive_coaching_rules",
-      "Save the authorized Person's adaptive coaching rules after explicit user confirmation. Read get_daily_decision_context for the current rules and revision, preserve unchanged values, and pass null as the expected revision only when no rules are saved.",
-      SetAdaptiveCoachingRulesSchema,
-      AdaptiveCoachingRulesSnapshotSchema,
-      true,
-      MCP_COACHING_RULES_WRITE_SCOPE,
-      (input) => services.coaching!.setAdaptiveRules(input as unknown as SetAdaptiveCoachingRules),
-      () => routineWriteResultContent
-    )] : []),
+    ...(services.coaching ? [
+      defineTool(
+        "get_coaching_settings",
+        "Read the authorized Person's current permanent Coaching preferences, adaptive rules and revision. Read this before editing. " + coachingSettingsGuidance,
+        emptyObjectSchema("GetCoachingSettingsInput"),
+        CoachingSettingsSnapshotSchema,
+        false,
+        MCP_READ_SCOPE,
+        () => services.coaching!.readSettings()
+      ),
+      defineTool(
+        "change_coaching_settings",
+        "Save or remove the authorized Person's permanent Coaching preferences after their direct instruction. Use add for absent keys, update or remove for existing keys, and at most one edit per key. Acknowledge an already satisfied preference without a new command. Use the current expectedRevision and one new idempotency key per distinct command. " + coachingSettingsGuidance,
+        ChangeCoachingSettingsSchema,
+        CoachingSettingsReceiptSchema,
+        true,
+        MCP_COACHING_RULES_WRITE_SCOPE,
+        (input) => services.coaching!.changeSettings(input as unknown as ChangeCoachingSettings),
+        (value) => coachResultContent(
+          (isRecord(value) && value.outcome === "unchanged"
+            ? "The matching permanent preference was already saved. The receipt confirms it at the returned revision. "
+            : "The committed receipt verifies the requested preference changes at the returned revision. ") +
+          "If this was a retry after other edits, read the current profile before describing the preference as current."
+        )
+      ),
+      defineTool(
+        "get_coaching_settings_history",
+        "Read the authorized Person's effective settings changes, newest revision first. Supply idempotencyKey alone to verify an exact command receipt. " + coachingSettingsVerification,
+        ReadCoachingSettingsHistorySchema,
+        CoachingSettingsHistorySchema,
+        false,
+        MCP_READ_SCOPE,
+        (input) => services.coaching!.readSettingsHistory(input as ReadCoachingSettingsHistory)
+      ),
+      defineTool(
+        "set_adaptive_coaching_rules",
+        "Save the authorized Person's adaptive coaching rules after explicit user confirmation. Read get_daily_decision_context or get_coaching_settings for the current rules and revision, preserve unchanged values, and pass null as the expected revision only when no adaptive rules are saved. This tool changes only the legacy adaptive block.",
+        SetAdaptiveCoachingRulesSchema,
+        AdaptiveCoachingRulesSnapshotSchema,
+        true,
+        MCP_COACHING_RULES_WRITE_SCOPE,
+        (input) => services.coaching!.setAdaptiveRules(input as unknown as SetAdaptiveCoachingRules),
+        () => routineWriteResultContent
+      )
+    ] : []),
     defineTool(
       "get_daily_assessment",
       "Read a legacy deterministic API-owned daily recommendation snapshot for compatibility and its exact completion or feedback. Use get_daily_decision_context for a new Daily Coach decision.",
@@ -1945,6 +2012,9 @@ function errorResult(
 }
 
 function writeVerificationGuidance(toolName: string): string {
+  if (toolName === "change_coaching_settings") {
+    return coachingSettingsVerification;
+  }
   if (toolName.includes("weight_measurement")) {
     return "Read list_weight_measurements using limit/cursor pagination as needed (localDate is not an accepted argument). Select the reported local date from returned facts and compare the complete intended measurement and report identity, not just equal weight values.";
   }
@@ -1986,6 +2056,11 @@ function routineWritePresentation(toolName: string, value: unknown): string {
 }
 
 function uncertainWriteResult(toolName: string): CallToolResult {
+  if (toolName === "change_coaching_settings") {
+    return errorResult(coachFailureResultContent(
+      "The settings command might have committed, but its result was not verified. " + coachingSettingsVerification
+    ), { outcome: "unknown", reason: "write_outcome_unverified", recovery: "lookup_original_receipt" });
+  }
   if (toolName === "correct_meal") return mealCorrectionErrorResult("retryable_failure");
   if (toolName === "save_confirmed_training_program") return trainingProgramSaveErrorResult("retryable_failure");
   if (toolName === "materialize_training_program_cadence") return trainingProgramCadenceErrorResult("retryable_failure");
@@ -1998,6 +2073,25 @@ function uncertainWriteResult(toolName: string): CallToolResult {
     "Never invent a new key, use attempt suffixes, overwrite concurrent changes or repeat a successful change. Distinct reports with equal values are not duplicates. " +
     "Preserve the user's pending intent without asking them to repeat or reconfirm it. Keep recovery mechanics out of ordinary replies."
   ), { state: "unknown", reason: "write_outcome_unverified", recovery: "read_current_state_verify_before_retry" });
+}
+
+function isCoachingSettingsTool(toolName: string): boolean {
+  return toolName === "get_coaching_settings" || toolName === "get_coaching_settings_history" ||
+    toolName === "change_coaching_settings" || toolName === "set_adaptive_coaching_rules";
+}
+
+function coachingSettingsRejectedResult(reason: CoachingSettingsRejection, key?: string): CallToolResult {
+  const explanations: Record<CoachingSettingsRejection, string> = {
+    stale_revision: "Settings changed in another request before this edit could be saved. Read the updated profile and retry only if the same edit still applies, preserving other changes. If a preference in this request now has a competing value, ask before replacing it.",
+    idempotency_key_reused: "The command key belongs to a different edit. Look up the original receipt and current settings before making a decision. Never apply the different command as a retry.",
+    duplicate_preference: "The request includes multiple edits for the same preference. Confirm the intended value if the edits disagree.",
+    preference_exists: "This preference already exists. Read its current value before deciding whether the user's instruction authorizes replacing it.",
+    preference_missing: "The preference being changed or removed is absent. Read current settings before making a new edit.",
+    revision_exhausted: "The settings revision limit was reached. This change cannot be saved."
+  };
+  return errorResult(coachFailureResultContent(
+    "This attempt did not save a change. " + explanations[reason] + " Explain the specific cause in the user's language without exposing keys, revisions or tool names."
+  ), { outcome: "not_saved", reason, ...(key ? { preference: key } : {}) });
 }
 
 function rejectedWriteResult(toolName: string): CallToolResult {
@@ -2084,6 +2178,11 @@ function recoveryContextWriteErrorResult(
 }
 
 function inputErrorResult(toolName: string): CallToolResult {
+  if (isCoachingSettingsTool(toolName)) {
+    return errorResult(coachFailureResultContent(
+      "The settings request contains a missing or unsupported field, operation or value. Check the contract against the user's request. If their preference is unsupported, explain that the profile does not support that preference."
+    ), { outcome: "not_applied", reason: "invalid_input" });
+  }
   if (toolName === "record_daily_context_note" || toolName === "correct_daily_context_note") {
     return recoveryContextWriteErrorResult(toolName, "invalid_input");
   }
@@ -2214,13 +2313,18 @@ function authorizationErrorResult(
   message: string,
   oauthError: McpOAuthErrorCode,
   metadataUrl: string,
-  scope: string
+  scope: string,
+  explainCoachingSettingsAccess: boolean
 ): CallToolResult {
   const description = message.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
   const challenge = `Bearer resource_metadata="${metadataUrl}", scope="${scope}", error="${oauthError}", error_description="${description}"`;
   return {
     ...errorResult(coachFailureResultContent(
-      "Current access is unavailable. Use the client's native access flow when offered; otherwise say naturally that current data cannot be reached yet."
+      explainCoachingSettingsAccess
+        ? oauthError === "insufficient_scope"
+          ? "This connection does not have permission for the requested Coaching settings operation. Use the client's native access flow when offered. If access remains read-only, state that reason and do not claim a save."
+          : "The current connection could not authorize access to the Coaching profile. Use the client's native sign-in or reconnection flow when offered and explain the authorization issue without claiming the settings are missing."
+        : "Current access is unavailable. Use the client's native access flow when offered; otherwise say naturally that current data cannot be reached yet."
     )),
     _meta: { "mcp/www_authenticate": [challenge] }
   };

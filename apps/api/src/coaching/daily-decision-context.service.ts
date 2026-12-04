@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { ConnectedProviderDataService } from "../connected-provider-data/connected-provider-data.service.js";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 
-import type { DailyDecisionContextResult } from "@shape-of-you/contracts";
+import type { DailyDecisionContextResult, DailyDecisionPhysicalGoals } from "@shape-of-you/contracts";
 
+import { legacyAdaptiveRules } from "../domain/coaching-settings.js";
 import { DailyAssessmentEvidenceChangedError } from "../domain/errors.js";
+import { PhysicalGoalService } from "../physical-goals/physical-goal.service.js";
 import { TrainingService } from "../training/training.service.js";
 import { CurrentRecoveryContextService } from "./current-recovery-context.service.js";
 import { DailyAssessmentService } from "./daily-assessment.service.js";
@@ -19,6 +21,7 @@ export class DailyDecisionContextService {
     @Inject(CurrentRecoveryContextService) private readonly currentRecovery: CurrentRecoveryContextService,
     @Inject(TrainingService) private readonly training: TrainingService,
     @Inject(CoachingService) private readonly coaching: CoachingService,
+    @Inject(PhysicalGoalService) private readonly goals: PhysicalGoalService,
     @Optional() @Inject(ConnectedProviderDataService) private readonly connectedData: ConnectedProviderDataService | null = null
   ) {}
 
@@ -27,15 +30,17 @@ export class DailyDecisionContextService {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const assessment = await this.dailyAssessment.readDecisionFacts();
       if (assessment.state === "timezone_required") {
-        return { ...assessment, adaptiveCoachingRules: await this.coaching.readAdaptiveRules() };
+        const [settings, physicalGoals] = await Promise.all([this.coaching.readSettings(), this.readGoals()]);
+        return { ...assessment, adaptiveCoachingRules: legacyAdaptiveRules(settings), coachingSettings: settings, physicalGoals };
       }
       const fromDate = shiftLocalDate(assessment.localDate, -6);
       const fitnessRange = { fromDate, toDate: assessment.localDate };
       const connected = this.connectedData?.isConfigured() ? this.connectedData : null;
-      const [recovery, training, rules, nutrition, fitness] = await Promise.all([
+      const [recovery, training, settings, physicalGoals, nutrition, fitness] = await Promise.all([
         this.currentRecovery.read(),
         this.training.getTrainingContext({ localDate: assessment.localDate, historyLimit: 20 }),
-        this.coaching.readAdaptiveRules(),
+        this.coaching.readSettings(),
+        this.readGoals(),
         connected?.nutrition(assessment.localDate),
         connected?.fitness(fitnessRange)
       ]);
@@ -43,9 +48,11 @@ export class DailyDecisionContextService {
       const connectedDailyFitness = training.connectedDailyFitness ?? [];
       const fitnessDays = fitness?.items ?? [];
       const fitnessIds = JSON.stringify(fitnessDays.map(item => item.id).sort());
-      const [verified, verifiedRules, verifiedNutrition, verifiedFitness] = await Promise.all([
+      const goalIds = goalVersionIds(physicalGoals);
+      const [verified, verifiedSettings, verifiedGoals, verifiedNutrition, verifiedFitness] = await Promise.all([
         this.dailyAssessment.readDecisionFacts(),
-        this.coaching.readAdaptiveRules(),
+        this.coaching.readSettings(),
+        this.readGoals(),
         connected?.nutrition(assessment.localDate),
         connected?.fitness(fitnessRange)
       ]);
@@ -56,7 +63,8 @@ export class DailyDecisionContextService {
           JSON.stringify(connectedDailyFitness.map(item => item.id).sort())
       )) continue;
       if (
-        verifiedRules?.revision !== rules?.revision ||
+        verifiedSettings.revision !== settings.revision ||
+        goalVersionIds(verifiedGoals) !== goalIds ||
         recovery.state !== "available" ||
         recovery.localDate !== assessment.localDate || recovery.timezone !== assessment.timezone ||
         verified.state !== "available" || verified.localDate !== assessment.localDate ||
@@ -83,9 +91,11 @@ export class DailyDecisionContextService {
         localDate: assessment.localDate,
         timezone: assessment.timezone,
         evidenceChecksum: createHash("sha256").update(JSON.stringify([
-          assessment.evidenceChecksum, connectedNutritionDay?.id ?? null, fitnessIds, rules?.revision ?? null, recentActivityEvidence
+          assessment.evidenceChecksum, connectedNutritionDay?.id ?? null, fitnessIds, settings.revision, goalIds, recentActivityEvidence
         ])).digest("hex"),
-        adaptiveCoachingRules: rules,
+        adaptiveCoachingRules: legacyAdaptiveRules(settings),
+        coachingSettings: settings,
+        physicalGoals,
         recentActivityEvidence,
         ...(connectedNutritionDay ? { connectedNutritionDay } : {}),
         ...(connectedDailyFitness.length ? { connectedDailyFitness } : {}),
@@ -99,4 +109,24 @@ export class DailyDecisionContextService {
     }
     throw new DailyAssessmentEvidenceChangedError();
   }
+
+  private async readGoals(): Promise<DailyDecisionPhysicalGoals> {
+    try {
+      const { items } = await this.goals.list({ status: "active" });
+      return {
+        state: "available",
+        items: items.flatMap(({ currentVersion }) => {
+          if (!currentVersion) return [];
+          const { goalId, id, intent, criteria, effectiveFrom, targetDate } = currentVersion;
+          return [{ goalId, id, intent, criteria, effectiveFrom, targetDate }];
+        })
+      };
+    } catch {
+      return { state: "unavailable" };
+    }
+  }
+}
+
+function goalVersionIds(goals: DailyDecisionPhysicalGoals): string | null {
+  return goals.state === "available" ? JSON.stringify(goals.items.map(goal => goal.id).sort()) : null;
 }
