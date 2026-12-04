@@ -14,6 +14,7 @@ import {
 import {
   canAccessTrainingExercise,
   evaluateNextTrainingStep,
+  summarizeRecentTrainingActivity,
   trainingProgramSnapshotMatches,
   validateTrainingProgramVersion
 } from "../src/domain/training.js";
@@ -49,6 +50,35 @@ const program = (
 });
 
 describe("Training domain", () => {
+  it("counts proven strength across programs while retaining ambiguous or unclassified imports", () => {
+    const trainingDate = "2026-12-01";
+    const completed = {
+      localDate: trainingDate, completionState: "completed", externalActivityId: "linked",
+      programVersionId: null, programWorkoutPosition: null,
+      exercises: [{ exerciseVersionId: null, loadBasis: "external_weight", sets: [{ reps: 8, weightKg: 20 }] }]
+    } as WorkoutSession;
+    const classified = {
+      id: "external", localDate: trainingDate, sessionCovered: false,
+      classification: { programVersionId: "v1", classification: { kind: "program_workout", workoutPosition: 1 } }
+    } as ExternalActivitySummary & { sessionCovered: boolean };
+    expect(summarizeRecentTrainingActivity("2026-11-28", "2026-12-04", [
+      completed,
+      { ...completed, completionState: "in_progress", externalActivityId: null },
+      { ...completed, localDate: "2026-11-27", externalActivityId: null },
+      { ...completed, programVersionId: "v1", programWorkoutPosition: 2, externalActivityId: null }
+    ], [
+      { ...classified, id: "linked", sessionCovered: true },
+      { ...classified, id: "overlap" },
+      { ...classified, id: "another-day", localDate: "2026-12-02" },
+      { ...classified, id: "unclassified", classification: null },
+      { ...classified, id: "cardio", localDate: "2026-12-02", classification: {
+        ...classified.classification!, classification: { kind: "program_workout", workoutPosition: 2 }
+      } }
+    ], { workoutPositions: new Set(["v1/1"]), exerciseVersionIds: new Set(), nonStrengthExerciseVersionIds: new Set() }))
+      .toEqual({ from: "2026-11-28", to: "2026-12-04", confirmedStrengthSessions: 2,
+      unresolvedStrengthActivities: 1, unclassifiedExternalActivities: 1 });
+  });
+
   it("isolates private exercises while sharing canonical definitions", () => {
     expect(canAccessTrainingExercise("shared", null, "person-b")).toBe(true);
     expect(

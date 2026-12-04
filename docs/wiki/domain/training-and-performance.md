@@ -139,8 +139,10 @@ longitudinal recommendation quality.
   mutating the session. See the
   [natural-report association ADR](../../adr/20261007-match-natural-workout-reports-with-provider-evidence.md).
 - `NextTrainingStep` is a deterministic read projection over active cadence
-  and current Training facts. Current `training-next-step-v5` counts completed
-  strength and qualifying cardio over seven inclusive Person-local dates.
+  and current Training facts. Current `training-next-step-v5` exposes
+  progress against active-program cadence over seven inclusive Person-local
+  dates. The daily context supplies a separate count of confirmed Person-wide
+  strength occurrences.
   Frequency targets are guidance and do not close the exact next strength or
   programmed cardio option. Coach chooses the activity from current Recovery,
   recent load, user intent, and training gaps; alternation is a contextual
@@ -156,6 +158,11 @@ longitudinal recommendation quality.
   cadence, never exercise, set, load, personal-record, or progression evidence.
   Legacy v1-v4 snapshots retain their original calendar-week meaning. See the
   [rolling guidance ADR](../../adr/20261004-use-rolling-training-frequency-as-coach-guidance.md).
+- A confirmed replacement may preserve an A/B cycle by starting its cadence
+  at the agreed next position. The recorded sessions retain their owning
+  program versions. Once the new program has a compatible completed workout,
+  that fact supplies the anchor for the next position. See the
+  [daily training context ADR](../../adr/20261204-distinguish-training-load-program-progress-and-recovery-notes.md).
 - Profile coverage unions current completed WorkoutSession and external activity dates.
   One Person-local date is counted once regardless of source, and a date without
   a workout is not described as a missed training day.

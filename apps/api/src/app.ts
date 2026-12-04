@@ -35,6 +35,7 @@ import {
   PhysicalGoalRepository,
   type PhysicalGoalStore
 } from "./storage/physical-goal-repository.js";
+import { PhysicalGoalService } from "./physical-goals/physical-goal.service.js";
 import {
   NutritionRepository,
   type NutritionStore
@@ -378,6 +379,7 @@ export async function buildApp(
         dailyAssessment: app.get(DailyAssessmentService),
         dailyDecisionContext: app.get(DailyDecisionContextService),
         coaching: app.get(CoachingService),
+        physicalGoals: app.get(PhysicalGoalService),
         currentRecoveryContext: app.get(CurrentRecoveryContextService)
       }
     });

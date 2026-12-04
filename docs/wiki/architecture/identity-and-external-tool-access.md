@@ -263,13 +263,14 @@ pending consent interaction for the verified account. See
 The initial protocol scopes are `openid` and `offline_access`. Resource scopes
 are `person:read`, `weight:write`, `body-measurement:write`, `meal:write`,
 `workout:write`, `recovery:write`, `daily-context-note:write`,
-`person-timezone:write`, `nutrition-target:write`, `coaching-rules:write`, and
+`person-timezone:write`, `nutrition-target:write`, `coaching-rules:write`, `physical-goals:write`, and
 `daily-recommendation-feedback:write`. The nutrition target scope only permits
 setting or clearing the authorized Person's daily fiber target.
 The coaching rules scope permits saving confirmed adaptive rules for the
-authorized Person. Existing clients can read the rules with `person:read`.
-Writing from a connection whose grant lacks the new scope requires consent
-that includes it.
+authorized Person. The physical goals scope permits versioned goal saves and
+terminal transitions for the authorized Person. Existing clients can read
+rules and goals with `person:read`. A connection grants write access only for
+scopes included in its OAuth consent.
 
 ### ChatGPT and MCP
 

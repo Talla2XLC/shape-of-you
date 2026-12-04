@@ -292,6 +292,7 @@ function scopeLabel(scope: string): string {
     "meal:write": "Record meals",
     "nutrition-target:write": "Update your daily fiber target",
     "coaching-rules:write": "Update your adaptive coaching rules",
+    "physical-goals:write": "Save and manage your physical goals",
     "offline_access": "Keep this connection active",
     "openid": "Sign you in",
     "person:read": "Read your profile",

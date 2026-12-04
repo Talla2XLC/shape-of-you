@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   and,
   asc,
@@ -12,10 +14,15 @@ import type {
   CreatePhysicalGoalVersion,
   ListPhysicalGoalsQuery,
   PhysicalGoal,
+  PhysicalGoalCriterionInput,
   PhysicalGoalHistory,
   PhysicalGoalList,
   PhysicalGoalTransition,
-  PhysicalGoalVersion
+  PhysicalGoalVersion,
+  SaveConfirmedPhysicalGoal,
+  SavedConfirmedPhysicalGoal,
+  TransitionConfirmedPhysicalGoal,
+  TransitionedConfirmedPhysicalGoal
 } from "@shape-of-you/contracts";
 
 import type { DatabaseContext } from "../database/context.js";
@@ -30,16 +37,19 @@ import {
 } from "../database/schema.js";
 import {
   ConflictError,
+  DomainValidationError,
   NotFoundError
 } from "../domain/errors.js";
 import {
   toPhysicalGoal,
   toPhysicalGoalVersion,
+  PhysicalGoalCommandConflict,
   validatePhysicalGoalVersionInput
 } from "../domain/physical-goal.js";
 import {
   discardUnusedSourceReference,
   ensureSourceReference,
+  lockPersonEvidenceMutation,
   type DatabaseTransaction
 } from "./source-reference-repository.js";
 
@@ -56,6 +66,10 @@ export interface CreatePhysicalGoalResult {
 
 /** Persistence contract for versioned PhysicalGoal plans. */
 export interface PhysicalGoalStore {
+  /** Atomically activates the confirmed version or returns the original immutable version on exact replay. */
+  saveConfirmed(personId: string, input: SaveConfirmedPhysicalGoal): Promise<SavedConfirmedPhysicalGoal>;
+  /** Performs a terminal transition or confirms an already reached expected state. */
+  transitionConfirmed(personId: string, input: TransitionConfirmedPhysicalGoal): Promise<TransitionedConfirmedPhysicalGoal>;
   create(
     personId: string,
     input: CreatePhysicalGoal
@@ -92,14 +106,103 @@ export interface PhysicalGoalStore {
   ): Promise<PhysicalGoalList>;
 }
 
+const mcpGoalSource = "shape_of_you_mcp_physical_goal";
+const mcpGoalKeyPrefix = "physical-goal:mcp:";
+
+function criterionValues(criteria: readonly PhysicalGoalCriterionInput[]) {
+  return criteria.map(({ metric, mode, direction, targetValue, minimumValue, maximumValue, unit }) =>
+    [metric, mode, direction, targetValue, minimumValue, maximumValue, unit]);
+}
+
+function rejectReservedGoalSource(input: CreatePhysicalGoalVersion): void {
+  if (input.sourceReference.externalSystem === mcpGoalSource) {
+    throw new DomainValidationError("This source is reserved for confirmed MCP goal saves");
+  }
+}
+
+function confirmedGoalContent(input: SaveConfirmedPhysicalGoal): CreatePhysicalGoalVersion {
+  const { intent, effectiveFrom, targetDate, criteria, idempotencyKey } = input;
+  const target = input.action === "create" ? null : [input.id, input.expectedLockVersion];
+  const fingerprint = createHash("sha256").update(JSON.stringify([
+    input.action, target, intent, effectiveFrom, targetDate,
+    criterionValues(criteria)
+  ])).digest("hex");
+  return {
+    intent, effectiveFrom, targetDate, criteria,
+    dedupeKey: `${mcpGoalKeyPrefix}${idempotencyKey}`,
+    sourceReference: {
+      channel: "manual", externalSystem: mcpGoalSource,
+      externalRecordId: `${idempotencyKey}:${fingerprint}`, occurredAt: null
+    }
+  };
+}
+
 /** PostgreSQL implementation of versioned PhysicalGoal persistence. */
 export class PhysicalGoalRepository implements PhysicalGoalStore {
   public constructor(private readonly database: DatabaseContext) {}
+
+  /** {@inheritDoc PhysicalGoalStore.saveConfirmed} */
+  public saveConfirmed(personId: string, request: SaveConfirmedPhysicalGoal): Promise<SavedConfirmedPhysicalGoal> {
+    const input = confirmedGoalContent(request);
+    validatePhysicalGoalVersionInput(input);
+    return this.database.db.transaction(async transaction => {
+      await lockPersonEvidenceMutation(transaction, personId);
+      const [previous] = await transaction.select({
+        version: physicalGoalVersions, sourceReference: sourceReferences
+      }).from(physicalGoalVersions)
+        .innerJoin(sourceReferences, eq(sourceReferences.id, physicalGoalVersions.sourceReferenceId))
+        .where(and(eq(physicalGoalVersions.personId, personId),
+          eq(physicalGoalVersions.source, "manual"), eq(physicalGoalVersions.dedupeKey, input.dedupeKey),
+          eq(sourceReferences.externalSystem, mcpGoalSource)))
+        .limit(1);
+      if (previous) {
+        const savedVersion = await this.hydrateVersion(previous, transaction);
+        if (previous.sourceReference.externalRecordId !== input.sourceReference.externalRecordId ||
+          savedVersion.intent !== input.intent || savedVersion.effectiveFrom !== input.effectiveFrom ||
+          savedVersion.targetDate !== input.targetDate ||
+          !isDeepStrictEqual(criterionValues(savedVersion.criteria), criterionValues(input.criteria))) {
+          throw new PhysicalGoalCommandConflict("idempotency_key_reused");
+        }
+        const goal = await this.lockGoal(transaction, personId, previous.version.goalId);
+        return {
+          outcome: "replayed",
+          savedVersion,
+          goal: await this.hydrateGoal(goal, transaction)
+        };
+      }
+
+      let goal: PhysicalGoalRow;
+      let versionNumber = 1;
+      if (request.action === "create") {
+        const [created] = await transaction.insert(physicalGoals)
+          .values({ personId, source: "manual", dedupeKey: input.dedupeKey })
+          .onConflictDoNothing().returning();
+        if (!created) throw new PhysicalGoalCommandConflict("idempotency_key_reused");
+        goal = created;
+      } else {
+        goal = await this.lockGoal(transaction, personId, request.id);
+        if (goal.lockVersion !== request.expectedLockVersion) throw new PhysicalGoalCommandConflict("stale_goal");
+        if (goal.status === "completed" || goal.status === "cancelled") throw new PhysicalGoalCommandConflict("terminal_goal");
+        versionNumber = await this.nextVersionNumber(transaction, goal.id);
+      }
+      const { row: source } = await ensureSourceReference(transaction, personId, input.sourceReference);
+      const version = await this.insertVersion(transaction, goal, versionNumber, input, source.id);
+      const active = await this.activateVersion(transaction, goal, version.id);
+      if (!active.currentVersion) throw new Error("Committed goal version could not be read");
+      return { outcome: "saved", savedVersion: active.currentVersion, goal: active };
+    });
+  }
+
+  /** {@inheritDoc PhysicalGoalStore.transitionConfirmed} */
+  public transitionConfirmed(personId: string, input: TransitionConfirmedPhysicalGoal): Promise<TransitionedConfirmedPhysicalGoal> {
+    return this.transitionTerminal(personId, input.id, input, input.action === "complete" ? "completed" : "cancelled", true);
+  }
 
   public create(
     personId: string,
     input: CreatePhysicalGoal
   ): Promise<CreatePhysicalGoalResult> {
+    rejectReservedGoalSource(input);
     validatePhysicalGoalVersionInput(input);
     return this.database.db.transaction(async (transaction) => {
       const sourceReference = await ensureSourceReference(
@@ -153,6 +256,7 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
     id: string,
     input: CreatePhysicalGoalVersion
   ): Promise<CreatePhysicalGoalResult> {
+    rejectReservedGoalSource(input);
     validatePhysicalGoalVersionInput(input);
     return this.database.db.transaction(async (transaction) => {
       const goal = await this.lockGoal(transaction, personId, id);
@@ -184,15 +288,10 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
         personId,
         input.sourceReference
       );
-      const aggregate = await transaction
-        .select({ value: max(physicalGoalVersions.version) })
-        .from(physicalGoalVersions)
-        .where(eq(physicalGoalVersions.goalId, id));
-      const nextVersion = (aggregate[0]?.value ?? 0) + 1;
       await this.insertVersion(
         transaction,
         goal,
-        nextVersion,
+        await this.nextVersionNumber(transaction, goal.id),
         input,
         sourceReference.row.id
       );
@@ -228,26 +327,31 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
       if (!selected) {
         throw new NotFoundError("PhysicalGoalVersion was not found");
       }
-      const updated = await transaction
-        .update(physicalGoals)
-        .set({
-          status: "active",
-          currentVersionId: selected.id,
-          activatedAt: new Date(),
-          lockVersion: goal.lockVersion + 1
-        })
-        .where(
-          and(
-            eq(physicalGoals.id, id),
-            eq(physicalGoals.lockVersion, goal.lockVersion)
-          )
-        )
-        .returning();
-      if (!updated[0]) {
-        throw new ConflictError("PhysicalGoal changed concurrently");
-      }
-      return this.hydrateGoal(updated[0], transaction);
+      return this.activateVersion(transaction, goal, selected.id);
     });
+  }
+
+  private async activateVersion(
+    transaction: DatabaseTransaction,
+    goal: PhysicalGoalRow,
+    versionId: string
+  ): Promise<PhysicalGoal> {
+    const [updated] = await transaction
+      .update(physicalGoals)
+      .set({
+        status: "active",
+        currentVersionId: versionId,
+        activatedAt: new Date(),
+        lockVersion: goal.lockVersion + 1
+      })
+      .where(and(
+        eq(physicalGoals.id, goal.id),
+        eq(physicalGoals.personId, goal.personId),
+        eq(physicalGoals.lockVersion, goal.lockVersion)
+      ))
+      .returning();
+    if (!updated) throw new ConflictError("PhysicalGoal changed concurrently");
+    return this.hydrateGoal(updated, transaction);
   }
 
   public complete(
@@ -255,7 +359,7 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
     id: string,
     input: PhysicalGoalTransition
   ): Promise<PhysicalGoal> {
-    return this.transitionTerminal(personId, id, input, "completed");
+    return this.transitionTerminal(personId, id, input, "completed").then(result => result.goal);
   }
 
   public cancel(
@@ -263,7 +367,7 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
     id: string,
     input: PhysicalGoalTransition
   ): Promise<PhysicalGoal> {
-    return this.transitionTerminal(personId, id, input, "cancelled");
+    return this.transitionTerminal(personId, id, input, "cancelled").then(result => result.goal);
   }
 
   public async findById(
@@ -326,15 +430,22 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
     personId: string,
     id: string,
     input: PhysicalGoalTransition,
-    status: "completed" | "cancelled"
-  ): Promise<PhysicalGoal> {
+    status: "completed" | "cancelled",
+    confirmExisting = false
+  ): Promise<TransitionedConfirmedPhysicalGoal> {
     return this.database.db.transaction(async (transaction) => {
       const goal = await this.lockGoal(transaction, personId, id);
+      if (confirmExisting && goal.status === status && goal.lockVersion === input.expectedLockVersion + 1) {
+        return { outcome: "already_in_state", goal: await this.hydrateGoal(goal, transaction) };
+      }
+      if (confirmExisting && goal.lockVersion !== input.expectedLockVersion) throw new PhysicalGoalCommandConflict("stale_goal");
       this.assertLockVersion(goal, input.expectedLockVersion);
       if (goal.status === "completed" || goal.status === "cancelled") {
+        if (confirmExisting) throw new PhysicalGoalCommandConflict("terminal_goal");
         throw new ConflictError("PhysicalGoal is already terminal");
       }
       if (status === "completed" && goal.status !== "active") {
+        if (confirmExisting) throw new PhysicalGoalCommandConflict("goal_not_active");
         throw new ConflictError(
           "Only an active PhysicalGoal can be completed"
         );
@@ -358,7 +469,7 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
       if (!updated[0]) {
         throw new ConflictError("PhysicalGoal changed concurrently");
       }
-      return this.hydrateGoal(updated[0], transaction);
+      return { outcome: "transitioned", goal: await this.hydrateGoal(updated[0], transaction) };
     });
   }
 
@@ -394,13 +505,19 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
     }
   }
 
+  private async nextVersionNumber(transaction: DatabaseTransaction, goalId: string): Promise<number> {
+    const [existing] = await transaction.select({ version: max(physicalGoalVersions.version) })
+      .from(physicalGoalVersions).where(eq(physicalGoalVersions.goalId, goalId));
+    return (existing?.version ?? 0) + 1;
+  }
+
   private async insertVersion(
     transaction: DatabaseTransaction,
     goal: PhysicalGoalRow,
     version: number,
     input: CreatePhysicalGoal | CreatePhysicalGoalVersion,
     sourceReferenceId: string
-  ): Promise<void> {
+  ): Promise<PhysicalGoalVersionRow> {
     const inserted = await transaction
       .insert(physicalGoalVersions)
       .values({
@@ -442,6 +559,7 @@ export class PhysicalGoalRepository implements PhysicalGoalStore {
         }))
       );
     }
+    return inserted[0];
   }
 
   private async hydrateGoal(

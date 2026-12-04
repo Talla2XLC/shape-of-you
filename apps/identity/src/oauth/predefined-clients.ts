@@ -20,7 +20,7 @@ export interface PredefinedOAuthClientManifest {
 
 /** Predefined client manifest owned by the Identity release. */
 export const predefinedOAuthClientManifest: PredefinedOAuthClientManifest = {
-  version: 8,
+  version: 9,
   clients: [
     {
       clientId: "shape-of-you-web-staging",
@@ -43,6 +43,7 @@ export const predefinedOAuthClientManifest: PredefinedOAuthClientManifest = {
         "meal:write",
         "nutrition-target:write",
         "coaching-rules:write",
+        "physical-goals:write",
         "recovery:write",
         "workout:write"
       ],

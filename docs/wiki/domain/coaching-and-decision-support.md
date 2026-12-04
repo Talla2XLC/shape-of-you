@@ -510,6 +510,10 @@ settings remain readable when the timezone is unknown. A failed goal read is
 reported as unavailable, distinct from an empty active goal list. Coach uses
 the current preferences, goals and available time across chats. Goal versions
 remain owned by Physical State, and Training owns the program and A/B position.
+The response includes the report date's current `contextNotes` alongside typed
+Recovery observations. Coach considers the text as subjective evidence and
+uses only the current version after a correction. For example, a note may
+identify which muscles are sore even when the Recovery signal is `sore`.
 
 `get_coaching_settings` reads the current profile and its shared revision.
 `change_coaching_settings` atomically adds, replaces or removes typed Coaching
@@ -536,7 +540,12 @@ different rules requires a fresh read. See the [Coaching settings
 ADR](../../adr/20261204-evolve-person-coaching-settings.md).
 
 The context exposes observed activity evidence over seven Person-local dates
-including the report date. Moderate minutes come from unambiguous Garmin daily
+including the report date. `recentTrainingActivity` counts confirmed strength
+occurrences across programs. Unclassified imports and unresolved overlaps
+remain visible separately. `NextTrainingStep.recentProgress` describes the
+active program, so its counts can differ after a program change. See the
+[daily training context ADR](../../adr/20261204-distinguish-training-load-program-progress-and-recovery-notes.md).
+Moderate minutes come from unambiguous Garmin daily
 summaries and are never added to workout durations. Unknown minutes stay null.
 Garmin exercise load is available when every deduplicated Garmin activity on
 the date reports it. Comparable relative load can also be available with its

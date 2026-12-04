@@ -22,6 +22,13 @@ parsing, rollback operations, and production deployment remain separate stages.
 
 ### 2026-12-04 — Adaptive morning coaching
 
+TASK-0190 adds scope-protected MCP management of versioned PhysicalGoal records
+with atomic activation and exact write replay. TASK-0191 adds a Person-wide
+seven-day strength count and current context notes to the daily response.
+Confirmed replacement programs can start at the agreed next A/B position
+while retaining historical ownership. Independent local Quality and
+Architecture Review passed.
+
 TASK-0189 adds Person-scoped Coaching preference edits, an effective change
 history, and exact write receipts through MCP. The daily context includes
 current preferences and active PhysicalGoal versions and retains the legacy
