@@ -27,7 +27,7 @@
    репозитория. Передать изменения независимому Quality-ревьюеру.
    Записать Architecture Review в DreamTeam по пяти критериям
    `AGENTS.md`. После принятия обновить затронутую страницу
-   [Coaching](../../../docs/wiki/domain/coaching-and-decision-support.md)
+   [Coaching](../../../../docs/wiki/domain/coaching-and-decision-support.md)
    и снова выполнить `node scripts/validate-docs.mjs`.
 5. Подготовить план staging/commit/push и промоции. Получить отдельные
    разрешения по `AGENTS.md`. Проверить текущую конфигурацию доставки и
