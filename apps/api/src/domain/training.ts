@@ -1,6 +1,7 @@
 import type {
   CreateTrainingProgram,
   CreateTrainingProgramVersion,
+  DailyRecentTrainingActivity,
   ExternalActivitySummary,
   NextTrainingStep,
   SaveConfirmedTrainingProgram,
@@ -209,6 +210,45 @@ export function countUncoveredExternalActivities(
     session.externalActivityId === null ? [] : [session.externalActivityId]
   ));
   return activities.filter((activity) => !linked.has(activity.id)).length;
+}
+
+/** Counts confirmed Person-wide strength episodes, keeping ambiguous connected occurrences visible. */
+export function summarizeRecentTrainingActivity(
+  from: string,
+  to: string,
+  sessions: readonly WorkoutSession[],
+  activities: readonly (ExternalActivitySummary & { readonly sessionCovered: boolean })[],
+  strengthEvidence: {
+    readonly workoutPositions: ReadonlySet<string>;
+    readonly exerciseVersionIds: ReadonlySet<string>;
+    readonly nonStrengthExerciseVersionIds: ReadonlySet<string>;
+  }
+): DailyRecentTrainingActivity {
+  const completed = sessions.filter(session => session.localDate >= from && session.localDate <= to &&
+    session.completionState === "completed");
+  const detailed = completed.filter(session =>
+    strengthEvidence.workoutPositions.has(`${session.programVersionId}/${session.programWorkoutPosition}`) ||
+    session.exercises.some(exercise => {
+      const versionId = exercise.exerciseVersionId;
+      const unclassified = versionId === null || !strengthEvidence.nonStrengthExerciseVersionIds.has(versionId);
+      const provenStrength = versionId !== null && strengthEvidence.exerciseVersionIds.has(versionId);
+      const strengthExercise = provenStrength || (unclassified && session.programVersionId === null && exercise.loadBasis !== null);
+      return strengthExercise && exercise.sets.some(set => (set.reps ?? 0) > 0 || (set.weightKg ?? 0) > 0);
+    }));
+  const strengthDates = new Set(detailed.map(session => session.localDate));
+  const linked = new Set(sessions.flatMap(session => session.externalActivityId === null ? [] : [session.externalActivityId]));
+  const uncovered = activities.filter(activity => activity.localDate >= from && activity.localDate <= to &&
+    !activity.sessionCovered && !linked.has(activity.id));
+  const classifiedStrength = uncovered.filter(({ classification }) =>
+    classification?.classification.kind === "program_workout" &&
+    strengthEvidence.workoutPositions.has(`${classification.programVersionId}/${classification.classification.workoutPosition}`));
+  const unresolvedStrengthActivities = classifiedStrength.filter(activity => strengthDates.has(activity.localDate)).length;
+  return {
+    from, to,
+    confirmedStrengthSessions: detailed.length + classifiedStrength.length - unresolvedStrengthActivities,
+    unclassifiedExternalActivities: uncovered.filter(activity => activity.classification === null).length,
+    unresolvedStrengthActivities
+  };
 }
 
 /**

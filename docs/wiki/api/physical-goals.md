@@ -32,6 +32,15 @@ and `directional|exact|range|dynamic` criteria. Narrative/dynamic goals need no
 invented number. Lifecycle commands require `expectedLockVersion`; stale
 writes return `409`. `completed` and `cancelled` are terminal.
 
+`list_physical_goals` reads current and latest versions through MCP with
+`person:read`. `save_confirmed_physical_goal` creates an active goal or
+activates a new confirmed version in one transaction. `transition_physical_goal`
+completes or cancels an exact goal. Both writers require `physical-goals:write`
+and an owner or editor grant on the current Person. The save result gives the
+exact immutable version and the current lifecycle state. An exact replay
+returns the original saved version, even if a newer version is active or the
+goal has reached a terminal state.
+
 ## Evidence
 
 - Goal contracts/module and Physical State integration tests.
@@ -48,4 +57,5 @@ writes return `409`. `completed` and `cancelled` are terminal.
 ## Related material
 
 - [PhysicalGoal](../domain/physical-goal.md)
+- [Confirmed PhysicalGoal MCP actions](../../adr/20261204-manage-physical-goals-through-mcp.md)
 - [Backend runtime](../architecture/backend-runtime.md)

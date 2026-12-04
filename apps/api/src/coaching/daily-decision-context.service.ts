@@ -97,6 +97,8 @@ export class DailyDecisionContextService {
         coachingSettings: settings,
         physicalGoals,
         recentActivityEvidence,
+        contextNotes: assessment.contextNotes,
+        recentTrainingActivity: assessment.recentTrainingActivity,
         ...(connectedNutritionDay ? { connectedNutritionDay } : {}),
         ...(connectedDailyFitness.length ? { connectedDailyFitness } : {}),
         facts: assessment.facts,

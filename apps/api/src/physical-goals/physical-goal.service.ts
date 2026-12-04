@@ -7,7 +7,11 @@ import type {
   PhysicalGoal,
   PhysicalGoalHistory,
   PhysicalGoalList,
-  PhysicalGoalTransition
+  PhysicalGoalTransition,
+  SaveConfirmedPhysicalGoal,
+  SavedConfirmedPhysicalGoal,
+  TransitionConfirmedPhysicalGoal,
+  TransitionedConfirmedPhysicalGoal
 } from "@shape-of-you/contracts";
 
 import type { PersonContext } from "../application/person-context.js";
@@ -30,6 +34,16 @@ export class PhysicalGoalService {
     @Inject(PERSON_CONTEXT)
     private readonly personContext: PersonContext
   ) {}
+
+  /** Saves the confirmed active version for the authorized Person. */
+  public saveConfirmed(input: SaveConfirmedPhysicalGoal): Promise<SavedConfirmedPhysicalGoal> {
+    return this.store.saveConfirmed(this.personContext.getPersonId(), input);
+  }
+
+  /** Completes or cancels an authorized goal using its expected lifecycle revision. */
+  public transitionConfirmed(input: TransitionConfirmedPhysicalGoal): Promise<TransitionedConfirmedPhysicalGoal> {
+    return this.store.transitionConfirmed(this.personContext.getPersonId(), input);
+  }
 
   /** Creates a goal root and its first immutable draft version. */
   public create(

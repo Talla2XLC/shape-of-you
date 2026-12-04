@@ -15,6 +15,8 @@ export const MCP_MEAL_WRITE_SCOPE = "meal:write";
 export const MCP_NUTRITION_TARGET_WRITE_SCOPE = "nutrition-target:write";
 /** Allows updates to authorized Person-owned adaptive coaching rules. */
 export const MCP_COACHING_RULES_WRITE_SCOPE = "coaching-rules:write";
+/** Allows confirmed writes to the authorized Person's PhysicalGoal aggregate. */
+export const MCP_PHYSICAL_GOAL_WRITE_SCOPE = "physical-goals:write";
 export const MCP_WORKOUT_WRITE_SCOPE = "workout:write";
 export const MCP_RECOVERY_WRITE_SCOPE = "recovery:write";
 export const MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE = "daily-context-note:write";

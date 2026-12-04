@@ -25,6 +25,7 @@ import type {
   CreateTrainingProgramVersion,
   CreateWorkoutSession,
   CreateWorkoutSessionV2,
+  DailyRecentTrainingActivity,
   Exercise,
   ExerciseOverlay,
   ExternalActivitySummary,
@@ -49,6 +50,7 @@ import type {
   WorkoutSessionHistory,
   WorkoutSessionList
 } from "@shape-of-you/contracts";
+import { summarizeRecentTrainingActivity } from "../domain/training.js";
 
 import type { PersonContext } from "../application/person-context.js";
 import type { DataCoverageEvidence } from "../domain/data-coverage.js";
@@ -540,6 +542,23 @@ export class TrainingService {
         supersedesId: activity.supersedesId
       }))
     };
+  }
+
+  /** Projects confirmed strength from current facts and immutable owner-domain categories. */
+  public async summarizeRecentTrainingActivity(
+    from: string,
+    to: string,
+    facts: Awaited<ReturnType<TrainingService["listTrainingFactsForLocalDateRange"]>>
+  ): Promise<DailyRecentTrainingActivity> {
+    const programVersionIds = new Set([
+      ...facts.sessions.flatMap(session => session.programVersionId === null ? [] : [session.programVersionId]),
+      ...facts.externalActivities.flatMap(({ classification }) =>
+        classification?.classification.kind === "program_workout" ? [classification.programVersionId] : [])
+    ]);
+    const exerciseVersionIds = new Set(facts.sessions.flatMap(session =>
+      session.exercises.flatMap(exercise => exercise.exerciseVersionId === null ? [] : [exercise.exerciseVersionId])));
+    const evidence = await this.store.readStrengthEvidence(this.personContext.getPersonId(), [...programVersionIds], [...exerciseVersionIds]);
+    return summarizeRecentTrainingActivity(from, to, facts.sessions, facts.externalActivities, evidence);
   }
 
   /** Reads unioned manual and connected training evidence dates for Progress. */

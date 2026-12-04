@@ -16,6 +16,7 @@ import { NextTrainingStepSchema, type NextTrainingStep } from "./training.js";
 import { AdaptiveCoachingRulesSnapshotSchema, type AdaptiveCoachingRulesSnapshot } from "./adaptive-coaching-rules.js";
 import { CoachingSettingsSnapshotSchema, type CoachingSettingsSnapshot } from "./coaching-settings.js";
 import { PhysicalGoalVersionSchema, type PhysicalGoalVersion } from "./physical-goal.js";
+import { DailyContextNoteSchema, type DailyContextNote } from "./daily-context-note.js";
 
 /** Active owner-domain goals for Coaching. Unavailable is distinct from an empty goal list. */
 export type DailyDecisionPhysicalGoals =
@@ -102,6 +103,43 @@ export interface DailyActivityEvidence {
   } | null;
 }
 
+/** Counts supported strength occurrences across programs for seven Person-local dates. */
+export interface DailyRecentTrainingActivity {
+  readonly from: string;
+  readonly to: string;
+  readonly confirmedStrengthSessions: number;
+  readonly unclassifiedExternalActivities: number;
+  readonly unresolvedStrengthActivities: number;
+}
+
+/** A current subjective context note on the report date. */
+export type DailyDecisionContextNote = Pick<DailyContextNote, "id" | "localDate" | "contextKind" | "text">;
+
+const recentTrainingActivitySchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["from", "to", "confirmedStrengthSessions", "unclassifiedExternalActivities", "unresolvedStrengthActivities"],
+  properties: {
+    from: { type: "string", format: "date" },
+    to: { type: "string", format: "date" },
+    confirmedStrengthSessions: { type: "integer", minimum: 0 },
+    unclassifiedExternalActivities: { type: "integer", minimum: 0 },
+    unresolvedStrengthActivities: { type: "integer", minimum: 0 }
+  }
+} as const;
+
+const dailyDecisionContextNoteSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "localDate", "contextKind", "text"],
+  properties: {
+    id: DailyContextNoteSchema.properties.id,
+    localDate: DailyContextNoteSchema.properties.localDate,
+    contextKind: DailyContextNoteSchema.properties.contextKind,
+    text: DailyContextNoteSchema.properties.text
+  }
+} as const;
+
 const dailyActivityEvidenceSchema = {
   type: "object",
   additionalProperties: false,
@@ -133,6 +171,10 @@ export type DailyDecisionContextResult = (
       readonly recovery: CurrentRecoveryContext;
       /** Seven local dates, ending on localDate, in ascending order. */
       readonly recentActivityEvidence?: readonly DailyActivityEvidence[];
+      /** Current notes for the report date. Their text is subjective evidence. */
+      readonly contextNotes?: readonly DailyDecisionContextNote[];
+      /** Confirmed training occurrences independent of the active program. */
+      readonly recentTrainingActivity?: DailyRecentTrainingActivity;
       readonly training: {
         readonly activeProgramVersionId: string | null;
         readonly nextStep: NextTrainingStep;
@@ -177,6 +219,8 @@ export const DailyDecisionContextResultSchema = {
         recovery: CurrentRecoveryContextResultSchema.oneOf[0],
         ...settingsAndGoalsProperties,
         recentActivityEvidence: { type: "array", minItems: 7, maxItems: 7, items: dailyActivityEvidenceSchema },
+        contextNotes: { type: "array", items: dailyDecisionContextNoteSchema },
+        recentTrainingActivity: recentTrainingActivitySchema,
         training: {
           type: "object",
           additionalProperties: false,

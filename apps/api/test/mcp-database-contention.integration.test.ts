@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -6,7 +7,7 @@ import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "@shape-of-you/config";
-import { buildApp } from "../src/app.js";
+import { buildApp, getFastifyInstance } from "../src/app.js";
 import { RequestPersonContext } from "../src/application/person-context.js";
 import { BodyMeasurementSessionService } from "../src/body-measurement-sessions/body-measurement-session.service.js";
 import { CurrentRecoveryContextService } from "../src/coaching/current-recovery-context.service.js";
@@ -17,10 +18,14 @@ import { DailyContextNoteService } from "../src/daily-context-notes/daily-contex
 import { DailyProjectionService } from "../src/daily-projections/daily-projection.service.js";
 import { createDatabase, type DatabaseContext } from "../src/database/context.js";
 import { runMigrations } from "../src/database/migrate.js";
-import { McpAuthorizer, MCP_COACHING_RULES_WRITE_SCOPE, MCP_READ_SCOPE, type McpAuthorizationBoundary } from "../src/mcp/oauth.js";
+import {
+  McpAuthorizer, MCP_COACHING_RULES_WRITE_SCOPE, MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE,
+  MCP_PHYSICAL_GOAL_WRITE_SCOPE, MCP_READ_SCOPE, MCP_RECOVERY_WRITE_SCOPE, MCP_WORKOUT_WRITE_SCOPE, type McpAuthorizationBoundary
+} from "../src/mcp/oauth.js";
 import { registerMcpRoutes } from "../src/mcp/server.js";
 import { NutritionService } from "../src/nutrition/nutrition.service.js";
 import { PhysicalGoalService } from "../src/physical-goals/physical-goal.service.js";
+import { shiftLocalDate } from "../src/progress-overview/progress-data-coverage.policy.js";
 import { RecoveryService } from "../src/recovery/recovery.service.js";
 import { TrainingService } from "../src/training/training.service.js";
 import { WeightMeasurementService } from "../src/weight-measurements/weight-measurement.service.js";
@@ -35,6 +40,8 @@ let freshToken: string;
 let otherToken: string;
 let otherFreshToken: string;
 let otherReadOnlyToken: string;
+let otherLegacyToken: string;
+let viewerToken: string;
 const logs: string[] = [];
 const authorize = vi.fn<McpAuthorizationBoundary["authorize"]>();
 
@@ -75,18 +82,22 @@ beforeAll(async () => {
   });
   const pair = await generateKeyPair("ES256");
   const jwk = { ...await exportJWK(pair.publicKey), kid: "test-coaching", use: "sig" };
-  const ownerScopes = `${MCP_READ_SCOPE} ${MCP_COACHING_RULES_WRITE_SCOPE}`;
+  const ownerScopes = [MCP_READ_SCOPE, MCP_COACHING_RULES_WRITE_SCOPE, MCP_PHYSICAL_GOAL_WRITE_SCOPE,
+    MCP_WORKOUT_WRITE_SCOPE, MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE, MCP_RECOVERY_WRITE_SCOPE].join(" ");
   const sign = (subject: string, session: string, scope = ownerScopes) => new SignJWT({ scope })
     .setProtectedHeader({ alg: "ES256", kid: jwk.kid }).setIssuer(issuer).setAudience(resource)
     .setSubject(subject).setJti(session).setExpirationTime("10m").sign(pair.privateKey);
-  [token, freshToken, otherToken, otherFreshToken, otherReadOnlyToken] = await Promise.all([
+  [token, freshToken, otherToken, otherFreshToken, otherReadOnlyToken, otherLegacyToken, viewerToken] = await Promise.all([
     sign("primary", "initial"), sign("primary", "fresh"), sign("secondary", "initial"),
-    sign("secondary", "fresh"), sign("secondary", "read-only", MCP_READ_SCOPE)
+    sign("secondary", "fresh"), sign("secondary", "read-only", MCP_READ_SCOPE),
+    sign("secondary", "previous-scope", `${MCP_READ_SCOPE} ${MCP_COACHING_RULES_WRITE_SCOPE}`),
+    sign("viewer", "viewer-session")
   ]);
   const authorizer = new McpAuthorizer(issuer, `${issuer}/jwks`, resource, {
     resolveAuthorizedPersons: async (_issuer, subject) => {
       if (subject === "primary") return [{ personId, roles: ["owner"] }];
       if (subject === "secondary") return [{ personId: otherPersonId, roles: ["owner"] }];
+      if (subject === "viewer") return [{ personId, roles: ["viewer"] }];
       return [];
     }
   }, createLocalJWKSet({ keys: [jwk] }));
@@ -98,7 +109,7 @@ beforeAll(async () => {
       nutrition: app.get(NutritionService), training: app.get(TrainingService), recovery: app.get(RecoveryService),
       dailyContextNotes: app.get(DailyContextNoteService), dailyProjection: app.get(DailyProjectionService),
       currentRecoveryContext: app.get(CurrentRecoveryContextService), dailyDecisionContext: app.get(DailyDecisionContextService),
-      coaching: app.get(CoachingService)
+      coaching: app.get(CoachingService), physicalGoals: app.get(PhysicalGoalService)
     }
   });
   await server.ready();
@@ -252,6 +263,190 @@ it("adds, reads, changes and removes Coaching preferences through MCP with durab
   ]);
   expect([concurrentLegacy, concurrentPreference].filter(result => result.structuredContent.reason === "stale_revision")).toHaveLength(1);
   expect((await call(read, {}, otherFreshToken)).structuredContent.revision).toBe(5);
+});
+
+it("manages active PhysicalGoal versions through MCP and verifies exact replays after an interrupted response", async () => {
+  const save = "save_confirmed_physical_goal";
+  const list = "list_physical_goals";
+  const transition = "transition_physical_goal";
+  const create = {
+    action: "create", idempotencyKey: "physical-goal:create-1",
+    intent: "Lower fat mass while building muscle", effectiveFrom: null, targetDate: null, criteria: []
+  };
+  expect((await call(list, { status: "active" }, viewerToken)).structuredContent.items).toEqual([]);
+  expect((await call(save, create, viewerToken)).isError).toBe(true);
+  expect((await call(save, create, otherLegacyToken)).isError).toBe(true);
+  expect((await call(save, { ...create, targetDate: "2026-03-01", effectiveFrom: "2026-04-01" }))
+    .structuredContent).toMatchObject({ outcome: "not_saved", reason: "invalid_goal" });
+
+  const goals = app.get(PhysicalGoalService);
+  const persist = goals.saveConfirmed.bind(goals);
+  const interrupted = vi.spyOn(goals, "saveConfirmed").mockImplementationOnce(async input => {
+    await persist(input);
+    throw new Error("Synthetic interrupted response after commit");
+  });
+  try {
+    expect(await call(save, create)).toMatchObject({ isError: true, structuredContent: {
+      outcome: "unknown", reason: "write_outcome_unverified"
+    } });
+  } finally {
+    interrupted.mockRestore();
+  }
+  const [replay, repeat] = await Promise.all([call(save, create, freshToken), call(save, create)]);
+  const original = replay.structuredContent;
+  expect(repeat.structuredContent).toEqual(original);
+  expect(original).toMatchObject({ outcome: "replayed", savedVersion: { version: 1, intent: create.intent },
+    goal: { status: "active", lockVersion: 1 } });
+  expect((await call(list, { status: "active" })).structuredContent.items).toEqual([original.goal]);
+  expect((await call(save, { ...create, intent: "Another goal" })).structuredContent.reason).toBe("idempotency_key_reused");
+  const { sourceReference: savedSource, dedupeKey } = original.savedVersion;
+  const { channel, externalSystem, externalRecordId, occurredAt } = savedSource;
+  const forged = await getFastifyInstance(app).inject({ method: "POST", url: "/v1/physical-goals", payload: {
+    intent: "Different purported draft", effectiveFrom: null, targetDate: null, criteria: [],
+    dedupeKey, sourceReference: { channel, externalSystem, externalRecordId, occurredAt }
+  } });
+  expect(forged.statusCode).toBe(400);
+  const legacyDraft = { intent: "Independent draft", effectiveFrom: null, targetDate: null, criteria: [],
+    dedupeKey: "physical-goal:legacy-draft",
+    sourceReference: { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null } };
+  const drafted = await getFastifyInstance(app).inject({
+    method: "POST", url: "/v1/physical-goals", payload: legacyDraft
+  });
+  expect(drafted.statusCode).toBe(201);
+  const legacyRevision = await getFastifyInstance(app).inject({
+    method: "POST", url: `/v1/physical-goals/${drafted.json().id}/versions`, payload: { ...legacyDraft, dedupeKey }
+  });
+  expect(legacyRevision.statusCode).toBe(201);
+  expect((await call(save, create, freshToken)).structuredContent).toEqual(original);
+
+  const update = {
+    ...create, action: "update", id: original.goal.id, idempotencyKey: "physical-goal:update-2",
+    expectedLockVersion: original.goal.lockVersion, intent: "Preserve muscle and prioritize gradual fat loss"
+  };
+  expect((await call(save, update, otherToken)).structuredContent.reason).toBe("goal_missing");
+  const revisions = await Promise.all([
+    call(save, update, freshToken),
+    call(save, { ...update, idempotencyKey: "physical-goal:concurrent", intent: "Conflicting concurrent change" })
+  ]);
+  const saved = revisions.find(result => result.structuredContent.outcome === "saved")?.structuredContent;
+  expect(saved).toMatchObject({ savedVersion: { version: 2 }, goal: { status: "active", lockVersion: 2 } });
+  expect(revisions.filter(result => result.structuredContent.reason === "stale_goal")).toHaveLength(1);
+  const projected = (await call("get_daily_decision_context", {}, freshToken)).structuredContent.physicalGoals.items;
+  expect(projected).toMatchObject([{ id: saved.savedVersion.id, intent: saved.savedVersion.intent }]);
+  expect((await call(list, {}, otherFreshToken)).structuredContent.items).toHaveLength(1);
+  expect((await call(save, create)).structuredContent).toMatchObject({ outcome: "replayed",
+    savedVersion: { id: original.savedVersion.id }, goal: { currentVersion: { id: saved.savedVersion.id } } });
+
+  const complete = { id: original.goal.id, action: "complete", expectedLockVersion: 2 };
+  expect((await call(transition, complete, otherToken)).structuredContent.reason).toBe("goal_missing");
+  expect((await call(transition, complete)).structuredContent).toMatchObject({ outcome: "transitioned", goal: { status: "completed" } });
+  expect((await call(transition, complete, freshToken)).structuredContent.outcome).toBe("already_in_state");
+  expect((await call(save, create)).structuredContent).toMatchObject({ outcome: "replayed", goal: { status: "completed" } });
+  expect((await call("get_daily_decision_context")).structuredContent.physicalGoals.items).toEqual([]);
+  expect((await goals.history(original.goal.id)).versions.map(version => version.version)).toEqual([1, 2]);
+
+  const second = (await call(save, { ...create, intent: "Second goal", idempotencyKey: "physical-goal:create-2" })).structuredContent;
+  expect(second).toMatchObject({ outcome: "saved", goal: { status: "active" } });
+  const cancelled = await call(transition, { id: second.goal.id, action: "cancel", expectedLockVersion: 1 });
+  expect(cancelled.structuredContent).toMatchObject({ outcome: "transitioned", goal: { status: "cancelled" } });
+  expect((await call(list, { status: "active" })).structuredContent.items).toEqual([]);
+});
+
+it("keeps historical strength in daily totals after a confirmed program start at B", async () => {
+  const { localDate, timezone } = (await call()).structuredContent;
+  const cadence = { kind: "rolling_weekly", strengthSessionsPerWeek: 2, workoutSequence: [1, 2], lightCardio: null };
+  const workouts = ["A", "B"].map(name => ({ name: `Example ${name}`, prescriptions: [{
+    exercise: { name: "Synthetic press", category: "strength", movementPattern: null, equipment: null,
+      instructions: null, note: null },
+    loadBasis: "external_weight", targetWeightKg: 20, targetSets: 3, targetRepsMin: 8, targetRepsMax: 12,
+    targetRir: null, progressionIncrementKg: null, note: null
+  }] }));
+  const save = "save_confirmed_training_program";
+  const first = (await call(save, { name: "Original A/B", note: null, expectedActiveProgramId: null,
+    expectedLockVersion: null, cadence, workouts: [...workouts, {
+      name: "Mobility",
+      prescriptions: [{ ...workouts[0]!.prescriptions[0]!, exercise: {
+        name: "Synthetic mobility", category: "mobility", movementPattern: null, equipment: null,
+        instructions: null, note: null
+      } }]
+    }] })).structuredContent.program;
+  const recordSession = async (date: string, versionId: string, position: number, dedupeKey: string,
+    completionState = "completed") => (await call("record_workout_session_v2", {
+    localDate: date, timezone, occurredAt: null, temporalPrecision: "local_date", completionState,
+    programVersionId: versionId, programWorkoutPosition: position, workoutName: `Example ${position === 1 ? "A" : "B"}`,
+    externalActivityId: null, venueLabel: null, feeling: null, note: null,
+    exercises: [], confidence: 1, dedupeKey,
+    sourceReference: { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null }
+  })).structuredContent;
+  const before = [
+    await recordSession(shiftLocalDate(localDate, -6), first.activeVersionId, 2, "training:older-b"),
+    await recordSession(shiftLocalDate(localDate, -1), first.activeVersionId, 1, "training:latest-a")
+  ];
+  await recordSession(shiftLocalDate(localDate, -7), first.activeVersionId, 1, "training:outside-window");
+  await recordSession(shiftLocalDate(localDate, -2), first.activeVersionId, 3, "training:mobility");
+  await recordSession(localDate, first.activeVersionId, 2, "training:unfinished", "in_progress");
+
+  const replacement = {
+    name: "Restored A/B", note: null, workouts, newProgramId: randomUUID(), expectedActiveProgramId: first.id,
+    expectedActiveVersionId: first.activeVersionId, expectedLockVersion: first.lockVersion,
+    cadence: { ...cadence, workoutSequence: [2, 1] }
+  };
+  const second = (await call(save, replacement)).structuredContent;
+  expect(second).toMatchObject({ outcome: "created", program: { id: replacement.newProgramId } });
+  expect((await call(save, replacement, freshToken)).structuredContent).toMatchObject({
+    outcome: "unchanged", program: { activeVersionId: second.program.activeVersionId }
+  });
+  const daily = (await call("get_daily_decision_context", {}, freshToken)).structuredContent;
+  expect(daily).toMatchObject({
+    recentTrainingActivity: { from: shiftLocalDate(localDate, -6), to: localDate, confirmedStrengthSessions: 2 },
+    training: { nextStep: { state: "training_options", recentProgress: { strengthCompleted: 0 },
+      strength: { workoutPosition: 2, reason: "sequence_start" } } }
+  });
+  for (const previous of before) {
+    expect((await call("list_workout_sessions_v2", { localDate: previous.localDate })).structuredContent.items)
+      .toContainEqual(previous);
+  }
+  expect((await call("get_daily_decision_context", {}, otherToken)).structuredContent.recentTrainingActivity)
+    .toMatchObject({ confirmedStrengthSessions: 0 });
+
+  await recordSession(localDate, second.program.activeVersionId, 2, "training:restored-b");
+  const next = (await call("get_training_context_v2", { localDate: shiftLocalDate(localDate, 1), historyLimit: 1 })).structuredContent.nextStep;
+  expect(next).toMatchObject({
+    state: "training_options", recentProgress: { strengthCompleted: 1 },
+    strength: { workoutPosition: 1, reason: "sequence_continues" }
+  });
+});
+
+it("projects current same-date context notes alongside the soreness signal through authorized MCP", async () => {
+  const { localDate, timezone } = (await call()).structuredContent;
+  const sourceReference = { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null };
+  const note = { localDate, timezone, sourceReference, contextKind: "general",
+    dedupeKey: "recovery:details", text: "Synthetic note: both calves sore on stairs." };
+  const saved = (await call("record_daily_context_note", note)).structuredContent;
+  await call("record_daily_context_note", { ...note, localDate: shiftLocalDate(localDate, -1),
+    dedupeKey: "recovery:other-date", text: "Earlier note that should not appear." });
+  const observed = (await call("record_recovery_observation", {
+    localDate, timezone, kind: "subjective", temporalPrecision: "local_date", quality: "reliable",
+    sourceReference, detail: { type: "subjective", signal: "sore" }, dedupeKey: "recovery:subjective"
+  })).structuredContent;
+  expect(observed.detail.signal).toBe("sore");
+  const first = (await call("get_daily_decision_context", {}, freshToken)).structuredContent;
+  expect(first).toMatchObject({
+    facts: { wellbeingSignals: [{ signal: "sore" }] },
+    contextNotes: [{ id: saved.id, localDate, contextKind: "general", text: note.text }]
+  });
+  expect(first.contextNotes).toHaveLength(1);
+  const text = "Corrected synthetic note: only the left calf is sore on stairs.";
+  const corrected = (await call("correct_daily_context_note", {
+    ...note, id: saved.id, dedupeKey: "recovery:details-correction", reason: "Corrected location", text
+  })).structuredContent;
+  const current = (await call("get_daily_decision_context", {}, freshToken)).structuredContent;
+  expect(current.contextNotes).toEqual([{ id: corrected.id, localDate, contextKind: "general", text }]);
+  expect(current.evidenceChecksum).not.toBe(first.evidenceChecksum);
+  const http = await getFastifyInstance(app).inject({ method: "GET", url: "/v1/daily-assessment/context" });
+  expect(http.statusCode, http.body).toBe(200);
+  expect(http.json()).toMatchObject({ contextNotes: current.contextNotes, recentTrainingActivity: current.recentTrainingActivity });
+  expect((await call("get_daily_decision_context", {}, otherFreshToken)).structuredContent.contextNotes).toEqual([]);
 });
 
 async function occupyPool(): Promise<PoolClient[]> {

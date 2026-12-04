@@ -312,3 +312,93 @@ export const PhysicalGoalHistorySchema = {
 export type PhysicalGoalHistory = FromSchema<
   typeof PhysicalGoalHistorySchema
 >;
+
+const confirmedGoalValue = { anyOf: [{ type: "number", minimum: 0, maximum: 999_999.999, multipleOf: 0.001 }, { type: "null" }] } as const;
+const confirmedGoalProperties = {
+  intent: { ...goalVersionInputProperties.intent, pattern: "\\S" },
+  effectiveFrom: goalVersionInputProperties.effectiveFrom,
+  targetDate: goalVersionInputProperties.targetDate,
+  criteria: {
+    ...goalVersionInputProperties.criteria,
+    items: {
+      ...PhysicalGoalCriterionInputSchema,
+      properties: {
+        ...PhysicalGoalCriterionInputSchema.properties,
+        targetValue: confirmedGoalValue, minimumValue: confirmedGoalValue, maximumValue: confirmedGoalValue
+      }
+    }
+  },
+  idempotencyKey: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
+} as const;
+const confirmedGoalFields = ["intent", "effectiveFrom", "targetDate", "criteria", "idempotencyKey"] as const;
+
+/** Creates or revises one active goal atomically after explicit confirmation. */
+export const SaveConfirmedPhysicalGoalSchema = {
+  type: "object",
+  oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["action", ...confirmedGoalFields],
+      properties: { action: { const: "create" }, ...confirmedGoalProperties }
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["action", "id", "expectedLockVersion", ...confirmedGoalFields],
+      properties: {
+        action: { const: "update" },
+        id: PhysicalGoalIdParamsSchema.properties.id,
+        expectedLockVersion: PhysicalGoalTransitionSchema.properties.expectedLockVersion,
+        ...confirmedGoalProperties
+      }
+    }
+  ]
+} as const;
+
+/** Saves the exact confirmed content using one Person-scoped command key. */
+export type SaveConfirmedPhysicalGoal = FromSchema<typeof SaveConfirmedPhysicalGoalSchema>;
+
+/** Identifies the committed immutable version and the current lifecycle state. */
+export const SavedConfirmedPhysicalGoalSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["outcome", "savedVersion", "goal"],
+  properties: {
+    outcome: { enum: ["saved", "replayed"] },
+    savedVersion: physicalGoalVersionSchema,
+    goal: physicalGoalSchema
+  }
+} as const;
+
+/** A replay may return a saved version that is no longer active. */
+export type SavedConfirmedPhysicalGoal = FromSchema<typeof SavedConfirmedPhysicalGoalSchema>;
+
+/** Completes or cancels an identified goal at the expected lifecycle revision. */
+export const TransitionConfirmedPhysicalGoalSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "action", "expectedLockVersion"],
+  properties: {
+    id: PhysicalGoalIdParamsSchema.properties.id,
+    action: { enum: ["complete", "cancel"] },
+    ...PhysicalGoalTransitionSchema.properties
+  }
+} as const;
+
+/** The exact goal and expected revision for a user-authorized terminal transition. */
+export type TransitionConfirmedPhysicalGoal = FromSchema<typeof TransitionConfirmedPhysicalGoalSchema>;
+
+/** Confirms a terminal transition or the already observed requested state. */
+export const TransitionedConfirmedPhysicalGoalSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["outcome", "goal"],
+  properties: {
+    outcome: { enum: ["transitioned", "already_in_state"] },
+    goal: physicalGoalSchema
+  }
+} as const;
+
+/** The typed terminal result distinguishes writing from observing existing state. */
+export type TransitionedConfirmedPhysicalGoal = FromSchema<typeof TransitionedConfirmedPhysicalGoalSchema>;

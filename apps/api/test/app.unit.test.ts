@@ -174,6 +174,8 @@ const bodyMeasurementSessionStore: BodyMeasurementSessionStore = {
 };
 
 const physicalGoalStore: PhysicalGoalStore = {
+  saveConfirmed: unreachable,
+  transitionConfirmed: unreachable,
   create: unreachable,
   addVersion: unreachable,
   activate: unreachable,
@@ -248,6 +250,7 @@ const trainingStore: TrainingStore = {
   listProgressionSessions: unreachable,
   listWorkoutSessionsForLocalDate: unreachable,
   listWorkoutSessionsForLocalDateRange: unreachable,
+  readStrengthEvidence: async () => ({ workoutPositions: new Set(), exerciseVersionIds: new Set(), nonStrengthExerciseVersionIds: new Set() }),
   getDataCoverage: unreachable,
   workoutSessionHistory: unreachable,
   personalRecords: unreachable,

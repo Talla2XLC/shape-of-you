@@ -13,7 +13,7 @@ import type {
   PhysicalGoalVersionRow,
   SourceReferenceRow
 } from "../database/schema.js";
-import { DomainValidationError } from "./errors.js";
+import { ConflictError, DomainValidationError } from "./errors.js";
 import { toSourceReference } from "./source-reference.js";
 
 const expectedUnits = {
@@ -26,6 +26,13 @@ const expectedUnits = {
   thigh: "cm",
   biceps: "cm"
 } as const;
+
+/** Conflict reasons that the MCP adapter can explain without exposing storage details. */
+export class PhysicalGoalCommandConflict extends ConflictError {
+  public constructor(public readonly reason: "stale_goal" | "terminal_goal" | "goal_not_active" | "idempotency_key_reused") {
+    super(reason);
+  }
+}
 
 /**
  * Validates goal criteria that cannot be fully expressed by transport schema.

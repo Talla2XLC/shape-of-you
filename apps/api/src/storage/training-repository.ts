@@ -145,6 +145,13 @@ export interface CreateWorkoutSessionResult {
   readonly session: WorkoutSession;
 }
 
+/** Strength classifications from immutable catalog and program versions. */
+export interface WorkoutStrengthEvidence {
+  readonly workoutPositions: ReadonlySet<string>;
+  readonly exerciseVersionIds: ReadonlySet<string>;
+  readonly nonStrengthExerciseVersionIds: ReadonlySet<string>;
+}
+
 /** Source-neutral external exercise record accepted by the staging boundary. */
 export interface StageExerciseSourceRecord {
   readonly sourceKey: string;
@@ -381,6 +388,10 @@ export interface TrainingStore {
   /** Reads every current workout session for one exact Person-local date. */
   listWorkoutSessionsForLocalDate(personId: string, localDate: string): Promise<readonly WorkoutSession[]>;
   listWorkoutSessionsForLocalDateRange(personId: string, from: string, to: string): Promise<readonly WorkoutSession[]>;
+  /** Resolves strength categories from exact immutable program and exercise versions. */
+  readStrengthEvidence(
+    personId: string, programVersionIds: readonly string[], exerciseVersionIds: readonly string[]
+  ): Promise<WorkoutStrengthEvidence>;
   /** Reads current WorkoutSession and external-activity coverage as one date union. */
   getDataCoverage(personId: string, from: string, to: string, asOf: string): Promise<DataCoverageEvidence>;
   workoutSessionHistory(
@@ -3359,6 +3370,35 @@ export class TrainingRepository implements TrainingStore {
       )).orderBy(desc(workoutSessions.occurredAt), desc(workoutSessions.id));
       return Promise.all(rows.map((row) => this.serializeSession(transaction, row)));
     });
+  }
+
+  /** {@inheritDoc TrainingStore.readStrengthEvidence} */
+  public async readStrengthEvidence(
+    personId: string, programVersionIds: readonly string[], exerciseVersionIds: readonly string[]
+  ): Promise<WorkoutStrengthEvidence> {
+    const [positions, exercises] = await Promise.all([
+      programVersionIds.length === 0 ? [] : this.database.db.selectDistinct({
+        versionId: trainingProgramWorkouts.programVersionId,
+        position: trainingProgramWorkouts.position
+      }).from(trainingProgramWorkouts)
+        .innerJoin(trainingProgramVersions, eq(trainingProgramVersions.id, trainingProgramWorkouts.programVersionId))
+        .innerJoin(trainingProgramPrescriptions, eq(trainingProgramPrescriptions.workoutId, trainingProgramWorkouts.id))
+        .innerJoin(trainingExerciseVersions, eq(trainingExerciseVersions.id, trainingProgramPrescriptions.exerciseVersionId))
+        .where(and(eq(trainingProgramVersions.personId, personId),
+          inArray(trainingProgramWorkouts.programVersionId, programVersionIds), eq(trainingExerciseVersions.category, "strength"))),
+      exerciseVersionIds.length === 0 ? [] : this.database.db.select({
+        id: trainingExerciseVersions.id, category: trainingExerciseVersions.category
+      })
+        .from(trainingExerciseVersions)
+        .innerJoin(trainingExercises, eq(trainingExercises.id, trainingExerciseVersions.exerciseId))
+        .where(and(inArray(trainingExerciseVersions.id, exerciseVersionIds),
+          or(eq(trainingExercises.visibility, "shared"), eq(trainingExercises.ownerPersonId, personId))))
+    ]);
+    return {
+      workoutPositions: new Set(positions.map(({ versionId, position }) => `${versionId}/${position}`)),
+      exerciseVersionIds: new Set(exercises.filter(({ category }) => category === "strength").map(({ id }) => id)),
+      nonStrengthExerciseVersionIds: new Set(exercises.filter(({ category }) => category !== null && category !== "strength").map(({ id }) => id))
+    };
   }
 
   /** {@inheritDoc TrainingStore.listWorkoutSessionsForLocalDateRange} */
