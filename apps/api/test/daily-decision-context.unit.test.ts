@@ -117,10 +117,11 @@ function fixture(connectedData: unknown = null) {
   };
   const currentRecovery = { read: vi.fn().mockResolvedValue(recovery) };
   const trainingService = { getTrainingContext: vi.fn().mockResolvedValue(training) };
-  const coaching = { readAdaptiveRules: vi.fn().mockResolvedValue(null) };
+  const coaching = { readSettings: vi.fn().mockResolvedValue({ revision: null, adaptiveRules: null, preferences: {} }) };
+  const goals = { list: vi.fn().mockResolvedValue({ items: [] }) };
   return {
-    daily, currentRecovery, trainingService, coaching,
-    service: new DailyDecisionContextService(daily as never, currentRecovery as never, trainingService as never, coaching as never, connectedData as never)
+    daily, currentRecovery, trainingService, coaching, goals,
+    service: new DailyDecisionContextService(daily as never, currentRecovery as never, trainingService as never, coaching as never, goals as never, connectedData as never)
   };
 }
 
@@ -176,7 +177,7 @@ describe("daily decision context", () => {
     const { service, coaching } = fixture(connected);
     const rules = { revision: 1, rules: { mode: "adaptive", strengthSessionsMin: 2,
       strengthSessionsMax: 3, moderateAerobicMinutesTarget: 150, gradualAerobicBuild: true, preserveProgram: true } };
-    coaching.readAdaptiveRules.mockResolvedValue(rules);
+    coaching.readSettings.mockResolvedValue({ revision: rules.revision, adaptiveRules: rules.rules, preferences: {} });
     const result = await service.read();
     expect(result).toMatchObject({ adaptiveCoachingRules: rules, recentActivityEvidence: [
       { localDate: "2026-09-22", moderateMinutes: 0 },
@@ -198,10 +199,40 @@ describe("daily decision context", () => {
   });
 
   it("preserves timezone absence without inventing a local day", async () => {
-    const { service, daily, currentRecovery } = fixture();
+    const { service, daily, currentRecovery, coaching } = fixture();
     daily.readDecisionFacts.mockResolvedValue({ state: "timezone_required", timezone: null });
-    expect(await service.read()).toEqual({ state: "timezone_required", timezone: null, adaptiveCoachingRules: null });
+    const settings = { revision: 1, adaptiveRules: null, preferences: { treadmillRunning: "preferred" } };
+    coaching.readSettings.mockResolvedValue(settings);
+    expect(await service.read()).toEqual({
+      state: "timezone_required", timezone: null, adaptiveCoachingRules: null,
+      coachingSettings: settings, physicalGoals: { state: "available", items: [] }
+    });
     expect(currentRecovery.read).not.toHaveBeenCalled();
+  });
+
+  it("retries when a goal version or settings revision changes during composition", async () => {
+    const { service, goals, coaching } = fixture();
+    const goal = {
+      goalId: "00000000-0000-4000-8000-000000000250", id: "00000000-0000-4000-8000-000000000251",
+      intent: "Lower fat mass and maintain muscle", criteria: [], effectiveFrom: null, targetDate: null
+    };
+    const correctedGoal = { ...goal, id: "00000000-0000-4000-8000-000000000252", intent: "Lower fat mass and build muscle" };
+    const currentGoal = { items: [{ currentVersion: correctedGoal, latestVersion: { intent: "Unactivated draft" } }] };
+    const settings = { revision: 2, adaptiveRules: null, preferences: { localRecovery: "require_local_evidence" } };
+    goals.list.mockResolvedValueOnce({ items: [{ currentVersion: goal }] }).mockResolvedValue(currentGoal);
+    coaching.readSettings.mockResolvedValueOnce({ ...settings, revision: 1 }).mockResolvedValue(settings);
+    expect(await service.read()).toMatchObject({
+      coachingSettings: settings, physicalGoals: { state: "available", items: [correctedGoal] }
+    });
+    expect(goals.list).toHaveBeenCalledTimes(4);
+    expect(goals.list).toHaveBeenCalledWith({ status: "active" });
+    expect(coaching.readSettings).toHaveBeenCalledTimes(4);
+  });
+
+  it("marks a failed goal read independently of available activity facts", async () => {
+    const { service, goals } = fixture();
+    goals.list.mockRejectedValue(new Error("Goal read unavailable"));
+    expect(await service.read()).toMatchObject({ state: "available", physicalGoals: { state: "unavailable" } });
   });
 
   it("fails closed after repeated date mismatch or changed owner evidence", async () => {

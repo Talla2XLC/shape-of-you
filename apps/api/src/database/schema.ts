@@ -1,5 +1,12 @@
 import { sql } from "drizzle-orm";
-import type { ActivityDetailsPayload, ActivityDetailsIssue } from "@shape-of-you/contracts";
+import type {
+  ActivityDetailsPayload,
+  ActivityDetailsIssue,
+  CoachingPreferenceEdit,
+  CoachingPreferences,
+  CoachingSettingsHistoryEntry,
+  CoachingSettingsSnapshot
+} from "@shape-of-you/contracts";
 import {
   boolean,
   check,
@@ -463,17 +470,50 @@ export const persons = pgTable("persons", {
 export const adaptiveCoachingRules = pgTable("adaptive_coaching_rules", {
   personId: uuid("person_id").primaryKey().references(() => persons.id),
   revision: integer("revision").notNull(),
-  mode: text("mode").$type<"adaptive">().notNull(),
-  strengthSessionsMin: integer("strength_sessions_min").notNull(),
-  strengthSessionsMax: integer("strength_sessions_max").notNull(),
-  moderateAerobicMinutesTarget: integer("moderate_aerobic_minutes_target").notNull(),
-  gradualAerobicBuild: boolean("gradual_aerobic_build").notNull(),
-  preserveProgram: boolean("preserve_program").notNull()
+  mode: text("mode").$type<"adaptive">(),
+  strengthSessionsMin: integer("strength_sessions_min"),
+  strengthSessionsMax: integer("strength_sessions_max"),
+  moderateAerobicMinutesTarget: integer("moderate_aerobic_minutes_target"),
+  gradualAerobicBuild: boolean("gradual_aerobic_build"),
+  preserveProgram: boolean("preserve_program"),
+  preferences: jsonb("preferences").$type<CoachingPreferences>().notNull().default({})
 }, (table) => [
   check("adaptive_coaching_rules_revision_check", sql`${table.revision} > 0`),
   check("adaptive_coaching_rules_mode_check", sql`${table.mode} = 'adaptive'`),
   check("adaptive_coaching_rules_strength_check", sql`${table.strengthSessionsMin} >= 0 AND ${table.strengthSessionsMax} >= ${table.strengthSessionsMin}`),
-  check("adaptive_coaching_rules_aerobic_check", sql`${table.moderateAerobicMinutesTarget} >= 0`)
+  check("adaptive_coaching_rules_aerobic_check", sql`${table.moderateAerobicMinutesTarget} >= 0`),
+  check("adaptive_coaching_rules_complete_block", sql`num_nonnulls(${table.mode}, ${table.strengthSessionsMin},
+    ${table.strengthSessionsMax}, ${table.moderateAerobicMinutesTarget}, ${table.gradualAerobicBuild},
+    ${table.preserveProgram}) IN (0, 6)`),
+  check("adaptive_coaching_preferences_object", sql`jsonb_typeof(${table.preferences}) = 'object'`)
+]);
+
+/** Effective changes and idempotent command receipts for the same Person-owned profile. */
+export const coachingSettingsJournal = pgTable("coaching_settings_journal", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  personId: uuid("person_id").notNull(),
+  revision: integer("revision").notNull(),
+  changed: boolean("changed").notNull(),
+  source: text("source").$type<CoachingSettingsHistoryEntry["source"]>().notNull(),
+  recordedAt: timestamp("recorded_at", { withTimezone: true, mode: "date" }).notNull(),
+  before: jsonb("before").$type<CoachingSettingsSnapshot>(),
+  after: jsonb("after").$type<CoachingSettingsSnapshot>().notNull(),
+  idempotencyKey: varchar("idempotency_key", { length: 128 }),
+  edits: jsonb("edits").$type<readonly CoachingPreferenceEdit[]>()
+}, (table) => [
+  foreignKey({
+    name: "coach_settings_journal_profile_fk",
+    columns: [table.personId],
+    foreignColumns: [adaptiveCoachingRules.personId]
+  }),
+  unique("coach_settings_journal_person_key").on(table.personId, table.idempotencyKey),
+  uniqueIndex("coach_settings_journal_effective_rev").on(table.personId, table.revision).where(sql`${table.changed}`),
+  check("coach_settings_journal_source", sql`(
+    ${table.source} = 'mcp' AND ${table.idempotencyKey} IS NOT NULL AND ${table.edits} IS NOT NULL AND ${table.before} IS NOT NULL
+  ) OR (
+    ${table.source} IN ('migration', 'legacy_mcp') AND ${table.changed} AND ${table.idempotencyKey} IS NULL AND ${table.edits} IS NULL
+    AND (${table.before} IS NULL) = (${table.source} = 'migration')
+  )`)
 ]);
 
 /** Person-owned pointer to one externally hosted assistant conversation. */

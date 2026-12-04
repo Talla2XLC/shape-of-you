@@ -2,12 +2,17 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import type {
   AdaptiveCoachingRulesSnapshot,
+  ChangeCoachingSettings,
+  CoachingSettingsHistory,
+  CoachingSettingsReceipt,
+  CoachingSettingsSnapshot,
   CoachingRecommendation,
   CoachingRecommendationHistory,
   CoachingRecommendationList,
   CreateCoachingRecommendationDecision,
   CreateTrainingAdjustmentRecommendation,
   ListCoachingRecommendationsQuery,
+  ReadCoachingSettingsHistory,
   SetAdaptiveCoachingRules
 } from "@shape-of-you/contracts";
 
@@ -36,6 +41,21 @@ export class CoachingService {
   /** Saves confirmed adaptive rules for the authorized Person with a revision check. */
   public setAdaptiveRules(input: SetAdaptiveCoachingRules): Promise<AdaptiveCoachingRulesSnapshot> {
     return this.store.setAdaptiveRules(this.personContext.getPersonId(), input);
+  }
+
+  /** Reads the current Coaching settings for the authorized Person. */
+  public readSettings(): Promise<CoachingSettingsSnapshot> {
+    return this.store.readSettings(this.personContext.getPersonId());
+  }
+
+  /** Applies a confirmed Person-owned edit or returns the original receipt for an exact retry. */
+  public changeSettings(input: ChangeCoachingSettings): Promise<CoachingSettingsReceipt> {
+    return this.store.changeSettings(this.personContext.getPersonId(), input);
+  }
+
+  /** Reads the authorized Person's effective changes or an exact command receipt. */
+  public readSettingsHistory(query: ReadCoachingSettingsHistory): Promise<CoachingSettingsHistory> {
+    return this.store.readSettingsHistory(this.personContext.getPersonId(), query);
   }
 
   public createTrainingAdjustment(

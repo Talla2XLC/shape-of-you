@@ -291,6 +291,9 @@ const recoveryStore: RecoveryStore = {
 const coachingStore: CoachingStore = {
   readAdaptiveRules: async () => null,
   setAdaptiveRules: unreachable,
+  readSettings: async () => ({ revision: null, adaptiveRules: null, preferences: {} }),
+  changeSettings: unreachable,
+  readSettingsHistory: unreachable,
   registerPolicyVersion: unreachable,
   createTrainingAdjustment: unreachable,
   decide: unreachable,

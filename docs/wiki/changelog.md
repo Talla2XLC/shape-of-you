@@ -22,6 +22,12 @@ parsing, rollback operations, and production deployment remain separate stages.
 
 ### 2026-12-04 — Adaptive morning coaching
 
+TASK-0189 adds Person-scoped Coaching preference edits, an effective change
+history, and exact write receipts through MCP. The daily context includes
+current preferences and active PhysicalGoal versions and retains the legacy
+adaptive rules field. Independent local Quality and Architecture Review
+passed. See the [accepted ADR](../adr/20261204-evolve-person-coaching-settings.md).
+
 TASK-0188 stores Person-owned coaching rules in PostgreSQL and exposes the
 current revision in daily context across authorized chats. Coach recommends
 one activity using recovery, training, nutrition, and seven local dates of

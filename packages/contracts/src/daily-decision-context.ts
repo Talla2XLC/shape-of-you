@@ -14,6 +14,48 @@ import {
 } from "./recovery.js";
 import { NextTrainingStepSchema, type NextTrainingStep } from "./training.js";
 import { AdaptiveCoachingRulesSnapshotSchema, type AdaptiveCoachingRulesSnapshot } from "./adaptive-coaching-rules.js";
+import { CoachingSettingsSnapshotSchema, type CoachingSettingsSnapshot } from "./coaching-settings.js";
+import { PhysicalGoalVersionSchema, type PhysicalGoalVersion } from "./physical-goal.js";
+
+/** Active owner-domain goals for Coaching. Unavailable is distinct from an empty goal list. */
+export type DailyDecisionPhysicalGoals =
+  | { readonly state: "available"; readonly items: readonly Pick<
+      PhysicalGoalVersion, "goalId" | "id" | "intent" | "criteria" | "effectiveFrom" | "targetDate"
+    >[] }
+  | { readonly state: "unavailable" };
+
+const goalVersionProperties = PhysicalGoalVersionSchema.properties;
+const dailyDecisionPhysicalGoalsSchema = {
+  oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["state", "items"],
+      properties: {
+        state: { const: "available" },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["goalId", "id", "intent", "criteria", "effectiveFrom", "targetDate"],
+            properties: {
+              goalId: goalVersionProperties.goalId, id: goalVersionProperties.id, intent: goalVersionProperties.intent,
+              criteria: goalVersionProperties.criteria, effectiveFrom: goalVersionProperties.effectiveFrom,
+              targetDate: goalVersionProperties.targetDate
+            }
+          }
+        }
+      }
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["state"],
+      properties: { state: { const: "unavailable" } }
+    }
+  ]
+} as const;
 
 const factSummaryProperties = Object.fromEntries(
   Object.entries(DailyAssessmentFactSummarySchema.properties).filter(
@@ -98,9 +140,16 @@ export type DailyDecisionContextResult = (
     }) & {
       /** Null means the Person has not saved rules. */
       readonly adaptiveCoachingRules?: AdaptiveCoachingRulesSnapshot | null;
+      readonly coachingSettings?: CoachingSettingsSnapshot;
+      readonly physicalGoals?: DailyDecisionPhysicalGoals;
     };
 
 const adaptiveCoachingRulesSchema = { anyOf: [AdaptiveCoachingRulesSnapshotSchema, { type: "null" }] } as const;
+const settingsAndGoalsProperties = {
+  adaptiveCoachingRules: adaptiveCoachingRulesSchema,
+  coachingSettings: CoachingSettingsSnapshotSchema,
+  physicalGoals: dailyDecisionPhysicalGoalsSchema
+} as const;
 
 export const DailyDecisionContextResultSchema = {
   $id: "DailyDecisionContextResult",
@@ -110,7 +159,7 @@ export const DailyDecisionContextResultSchema = {
       required: ["state", "timezone"],
       properties: {
         state: { const: "timezone_required" }, timezone: { type: "null" },
-        adaptiveCoachingRules: adaptiveCoachingRulesSchema
+        ...settingsAndGoalsProperties
       }
     },
     {
@@ -126,7 +175,7 @@ export const DailyDecisionContextResultSchema = {
         connectedNutritionDay: ConnectedNutritionDaySchema,
         connectedDailyFitness: { type: "array", items: ConnectedDailyFitnessSummarySchema, maxItems: 366 },
         recovery: CurrentRecoveryContextResultSchema.oneOf[0],
-        adaptiveCoachingRules: adaptiveCoachingRulesSchema,
+        ...settingsAndGoalsProperties,
         recentActivityEvidence: { type: "array", minItems: 7, maxItems: 7, items: dailyActivityEvidenceSchema },
         training: {
           type: "object",
