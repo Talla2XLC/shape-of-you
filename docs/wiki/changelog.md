@@ -20,6 +20,15 @@ parsing, rollback operations, and production deployment remain separate stages.
 
 ## Content
 
+### 2026-12-04 — Adaptive morning coaching
+
+TASK-0188 stores Person-owned coaching rules in PostgreSQL and exposes the
+current revision in daily context across authorized chats. Coach recommends
+one activity using recovery, training, nutrition, and seven local dates of
+observed load and moderate aerobic activity. Training retains authority for
+the program and A/B sequence. Independent Quality and Architecture Review
+passed. See the [accepted ADR](../adr/20261204-persist-adaptive-coaching-rules.md).
+
 ### 2026-11-30 — Workout history and contextual coaching
 
 TASK-0187 keeps incomplete workout reports readable and orders recent history

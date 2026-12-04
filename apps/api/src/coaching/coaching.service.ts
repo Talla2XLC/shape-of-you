@@ -1,12 +1,14 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import type {
+  AdaptiveCoachingRulesSnapshot,
   CoachingRecommendation,
   CoachingRecommendationHistory,
   CoachingRecommendationList,
   CreateCoachingRecommendationDecision,
   CreateTrainingAdjustmentRecommendation,
-  ListCoachingRecommendationsQuery
+  ListCoachingRecommendationsQuery,
+  SetAdaptiveCoachingRules
 } from "@shape-of-you/contracts";
 
 import type { PersonContext } from "../application/person-context.js";
@@ -25,6 +27,16 @@ export class CoachingService {
     @Inject(COACHING_STORE) private readonly store: CoachingStore,
     @Inject(PERSON_CONTEXT) private readonly personContext: PersonContext
   ) {}
+
+  /** Reads durable adaptive coaching rules for the authorized Person. */
+  public readAdaptiveRules(): Promise<AdaptiveCoachingRulesSnapshot | null> {
+    return this.store.readAdaptiveRules(this.personContext.getPersonId());
+  }
+
+  /** Saves confirmed adaptive rules for the authorized Person with a revision check. */
+  public setAdaptiveRules(input: SetAdaptiveCoachingRules): Promise<AdaptiveCoachingRulesSnapshot> {
+    return this.store.setAdaptiveRules(this.personContext.getPersonId(), input);
+  }
 
   public createTrainingAdjustment(
     input: CreateTrainingAdjustmentRecommendation

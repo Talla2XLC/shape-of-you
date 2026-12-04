@@ -289,6 +289,8 @@ const recoveryStore: RecoveryStore = {
 };
 
 const coachingStore: CoachingStore = {
+  readAdaptiveRules: async () => null,
+  setAdaptiveRules: unreachable,
   registerPolicyVersion: unreachable,
   createTrainingAdjustment: unreachable,
   decide: unreachable,

@@ -13,6 +13,7 @@ import {
   type CurrentRecoveryContext
 } from "./recovery.js";
 import { NextTrainingStepSchema, type NextTrainingStep } from "./training.js";
+import { AdaptiveCoachingRulesSnapshotSchema, type AdaptiveCoachingRulesSnapshot } from "./adaptive-coaching-rules.js";
 
 const factSummaryProperties = Object.fromEntries(
   Object.entries(DailyAssessmentFactSummarySchema.properties).filter(
@@ -49,8 +50,34 @@ export const DailyDecisionFactsSchema = {
   }
 } as const;
 
+/** Observed activity evidence for one local date. Null values indicate missing or ambiguous evidence. */
+export interface DailyActivityEvidence {
+  readonly localDate: string;
+  readonly moderateMinutes: number | null;
+  readonly trainingLoad: {
+    readonly value: number;
+    readonly basisVersion: string;
+  } | null;
+}
+
+const dailyActivityEvidenceSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["localDate", "moderateMinutes", "trainingLoad"],
+  properties: {
+    localDate: { type: "string", format: "date" },
+    moderateMinutes: { anyOf: [{ type: "number", minimum: 0, maximum: 1440 }, { type: "null" }] },
+    trainingLoad: { anyOf: [{
+      type: "object",
+      additionalProperties: false,
+      required: ["value", "basisVersion"],
+      properties: { value: { type: "number", minimum: 0 }, basisVersion: { type: "string", minLength: 1 } }
+    }, { type: "null" }] }
+  }
+} as const;
+
 /** Current Person-local evidence and exact Training options without a daily action or permission status. */
-export type DailyDecisionContextResult =
+export type DailyDecisionContextResult = (
   | { readonly state: "timezone_required"; readonly timezone: null }
   | {
       readonly state: "available";
@@ -62,11 +89,18 @@ export type DailyDecisionContextResult =
       readonly connectedNutritionDay?: ConnectedNutritionDay;
       readonly connectedDailyFitness?: readonly ConnectedDailyFitnessSummary[];
       readonly recovery: CurrentRecoveryContext;
+      /** Seven local dates, ending on localDate, in ascending order. */
+      readonly recentActivityEvidence?: readonly DailyActivityEvidence[];
       readonly training: {
         readonly activeProgramVersionId: string | null;
         readonly nextStep: NextTrainingStep;
       };
+    }) & {
+      /** Null means the Person has not saved rules. */
+      readonly adaptiveCoachingRules?: AdaptiveCoachingRulesSnapshot | null;
     };
+
+const adaptiveCoachingRulesSchema = { anyOf: [AdaptiveCoachingRulesSnapshotSchema, { type: "null" }] } as const;
 
 export const DailyDecisionContextResultSchema = {
   $id: "DailyDecisionContextResult",
@@ -74,7 +108,10 @@ export const DailyDecisionContextResultSchema = {
     {
       type: "object", additionalProperties: false,
       required: ["state", "timezone"],
-      properties: { state: { const: "timezone_required" }, timezone: { type: "null" } }
+      properties: {
+        state: { const: "timezone_required" }, timezone: { type: "null" },
+        adaptiveCoachingRules: adaptiveCoachingRulesSchema
+      }
     },
     {
       type: "object", additionalProperties: false,
@@ -89,6 +126,8 @@ export const DailyDecisionContextResultSchema = {
         connectedNutritionDay: ConnectedNutritionDaySchema,
         connectedDailyFitness: { type: "array", items: ConnectedDailyFitnessSummarySchema, maxItems: 366 },
         recovery: CurrentRecoveryContextResultSchema.oneOf[0],
+        adaptiveCoachingRules: adaptiveCoachingRulesSchema,
+        recentActivityEvidence: { type: "array", minItems: 7, maxItems: 7, items: dailyActivityEvidenceSchema },
         training: {
           type: "object",
           additionalProperties: false,

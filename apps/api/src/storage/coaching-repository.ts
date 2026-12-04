@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import { and, asc, desc, eq, gte, isNull, lte, notExists, or, sql } from "drizzle-orm";
 
 import type {
+  AdaptiveCoachingRulesSnapshot,
   CoachingRecommendation,
   CoachingRecommendationDecision,
   CoachingRecommendationHistory,
@@ -10,11 +12,13 @@ import type {
   CreateCoachingRecommendationDecision,
   CreateTrainingAdjustmentRecommendation,
   ListCoachingRecommendationsQuery,
+  SetAdaptiveCoachingRules,
   TrainingAdjustmentRecommendationDetail
 } from "@shape-of-you/contracts";
 
 import type { DatabaseContext } from "../database/context.js";
 import {
+  adaptiveCoachingRules,
   coachingPolicies,
   coachingPolicyVersions,
   coachingRecommendationDecisions,
@@ -66,6 +70,10 @@ export interface CreatedCoachingDecision {
 
 /** Persistence boundary for immutable recommendations and decisions. */
 export interface CoachingStore {
+  /** Reads the current rules for the given Person, or null when unset. */
+  readAdaptiveRules(personId: string): Promise<AdaptiveCoachingRulesSnapshot | null>;
+  /** Saves the confirmed rules or rejects a conflicting revision. */
+  setAdaptiveRules(personId: string, input: SetAdaptiveCoachingRules): Promise<AdaptiveCoachingRulesSnapshot>;
   registerPolicyVersion(input: RegisterCoachingPolicyVersion): Promise<string>;
   createTrainingAdjustment(
     personId: string,
@@ -101,12 +109,56 @@ type RecommendationRow = typeof coachingRecommendations.$inferSelect;
 type DetailRow = typeof coachingTrainingAdjustmentDetails.$inferSelect;
 type DecisionRow = typeof coachingRecommendationDecisions.$inferSelect;
 
+function adaptiveRulesSnapshot(
+  row: Omit<typeof adaptiveCoachingRules.$inferSelect, "personId">
+): AdaptiveCoachingRulesSnapshot {
+  const { revision, mode, strengthSessionsMin, strengthSessionsMax,
+    moderateAerobicMinutesTarget, gradualAerobicBuild, preserveProgram } = row;
+  return {
+    revision,
+    rules: { mode, strengthSessionsMin, strengthSessionsMax,
+      moderateAerobicMinutesTarget, gradualAerobicBuild, preserveProgram }
+  };
+}
+
 /** PostgreSQL implementation of the Coaching persistence boundary. */
 export class CoachingRepository implements CoachingStore {
   public constructor(
     private readonly database: DatabaseContext,
     private readonly clock: () => Date = () => new Date()
   ) {}
+
+  /** Reads the current rules for the given Person, or null when unset. */
+  public async readAdaptiveRules(personId: string): Promise<AdaptiveCoachingRulesSnapshot | null> {
+    const row = await this.database.db.query.adaptiveCoachingRules.findFirst({
+      where: eq(adaptiveCoachingRules.personId, personId)
+    });
+    return row ? adaptiveRulesSnapshot(row) : null;
+  }
+
+  /** Serializes Person-owned changes and treats exact retries as successful reads. */
+  public setAdaptiveRules(personId: string, input: SetAdaptiveCoachingRules): Promise<AdaptiveCoachingRulesSnapshot> {
+    if (input.rules.strengthSessionsMax < input.rules.strengthSessionsMin) {
+      throw new DomainValidationError("Maximum strength sessions must be at least the minimum");
+    }
+
+    return this.database.db.transaction(async transaction => {
+      await lockPersonEvidenceMutation(transaction, personId);
+      const row = await transaction.query.adaptiveCoachingRules.findFirst({
+        where: eq(adaptiveCoachingRules.personId, personId)
+      });
+      const current = row ? adaptiveRulesSnapshot(row) : null;
+      if (current && isDeepStrictEqual(current.rules, input.rules)) return current;
+      if (input.expectedRevision !== (current?.revision ?? null)) {
+        throw new ConflictError("Adaptive coaching rules revision has changed");
+      }
+
+      const values = { ...input.rules, revision: (current?.revision ?? 0) + 1 };
+      await transaction.insert(adaptiveCoachingRules).values({ ...values, personId })
+        .onConflictDoUpdate({ target: adaptiveCoachingRules.personId, set: values });
+      return adaptiveRulesSnapshot(values);
+    });
+  }
 
   public registerPolicyVersion(input: RegisterCoachingPolicyVersion): Promise<string> {
     validateCoachingPolicy(input);

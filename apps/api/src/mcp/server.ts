@@ -47,6 +47,9 @@ import {
   DailyContextNoteListSchema,
   DailyAssessmentResultSchema,
   DailyDecisionContextResultSchema,
+  AdaptiveCoachingRulesSnapshotSchema,
+  SetAdaptiveCoachingRulesSchema,
+  type SetAdaptiveCoachingRules,
   DailyRecommendationFeedbackSchema,
   DailyRecommendationCompletionAssessmentSchema,
   ReadDailyRecommendationCompletionSchema,
@@ -157,6 +160,7 @@ import type { DailyAssessmentService } from "../coaching/daily-assessment.servic
 import type { DailyAssessmentCoachContext } from "../coaching/daily-assessment.service.js";
 import type { CurrentRecoveryContextService } from "../coaching/current-recovery-context.service.js";
 import type { DailyDecisionContextService } from "../coaching/daily-decision-context.service.js";
+import type { CoachingService } from "../coaching/coaching.service.js";
 import {
   ConflictError,
   DailyAssessmentEvidenceChangedError,
@@ -165,6 +169,7 @@ import {
 } from "../domain/errors.js";
 import {
   MCP_BODY_MEASUREMENT_WRITE_SCOPE,
+  MCP_COACHING_RULES_WRITE_SCOPE,
   MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE,
   MCP_DAILY_RECOMMENDATION_FEEDBACK_WRITE_SCOPE,
   MCP_MEAL_WRITE_SCOPE,
@@ -215,6 +220,7 @@ interface McpServices {
   >;
   readonly currentRecoveryContext: Pick<CurrentRecoveryContextService, "read">;
   readonly dailyDecisionContext?: Pick<DailyDecisionContextService, "read">;
+  readonly coaching?: Pick<CoachingService, "setAdaptiveRules">;
 }
 
 /** Dependencies required by the API-owned stateless MCP transport adapter. */
@@ -314,6 +320,10 @@ const nutritionReportingGuidance =
 const morningEnergyGuidance =
   "For a full morning report, give weight and trend, sleep, HRV, resting heart rate, Body Battery, prior-day energy balance, then nutrition and training advice. Call get_recent_energy_balance with today's local date and timezone for the previous seven dates. Include dates with known unlogged intake as incompleteIntakeDates. " +
   "Show recorded intake, Garmin total expenditure, signed estimated balance and accumulated balance with its number of covered days. Recorded intake can omit meals. Keep unsaved estimates separate; never infer a deficit from incomplete intake, absent totals or the calorie target. Compare with available seven-day average weight and show sample coverage. ";
+
+const morningActivityGuidance =
+  "In every full morning report, recommend one concrete activity for today and briefly explain why. Read get_daily_decision_context for the current Person facts and saved adaptive coaching rules. Consider strength A, strength B, cardio, active recovery and rest without a fixed weekday or a default priority. Weigh sleep, HRV, resting heart rate and Body Battery relative to available baselines, subjective wellbeing, muscle-specific recovery, recent strength and cardio history, seven-day training load, nutrition and estimated energy balance. Use get_training_context_v2 and list_daily_context_notes when relevant details are missing, and use direct user reports. Missing or stale measurements stay unknown; ask only when the answer materially changes the recommendation. " +
+  "Apply the stored strength range, aerobic minute target and gradual-build preference over seven local dates as guidance. Sum only observed moderate daily minutes, report how many dates have evidence, and never add workout duration to those daily totals. Today's imported evidence can still be partial. Combine measured loads only when their basis versions match. When load readings are sparse, use the same seven days of completed strength work, reported effort and cardio duration to describe accumulated demand. Count linked watch and manual records once. Use the confirmed next A/B position when the user has chosen to preserve the program. Cardio, active recovery and rest leave the strength sequence in place. Base progression on performed work. Explain an objective reason before proposing any change to an approved workout and use the existing confirmed program save for that change. A daily suggestion is neither a completed workout nor a program edit. ";
 
 const mealWriteResultContent = coachResultContent(
   nutritionReportingGuidance +
@@ -424,7 +434,7 @@ const dailyAssessmentGuidance =
   "This is a legacy API-owned recommendation snapshot. Preserve its exact historical status, action, evidence and date when explaining it. It is not permission or a prohibition for current advice or confirmed program changes. Coach chooses relevant current facts and uncertainty; historical completion never creates an owning-domain fact.";
 
 const dailyDecisionContextGuidance = coachResultContent(
-  rollingTrainingChoiceGuidance + morningEnergyGuidance +
+  rollingTrainingChoiceGuidance + morningEnergyGuidance + morningActivityGuidance +
   "This read supplies verified facts and stored program options, not a recommendation or permission. You decide whether and how to recommend training. Weigh user intent, history, wellbeing, observation times, quality and missing information; give illness or injury concern serious weight without inventing a diagnosis. The returned options are stored facts, not an exclusive menu for your recommendations. Explain a new proposal as your proposal rather than an existing program fact. Unknown identity or completed work does not block unrelated advice. Choose other relevant reads when useful, without a mandatory sequence."
 );
 
@@ -555,7 +565,7 @@ export const MCP_OPERATIONAL_INSTRUCTIONS =
   "There are no training-count, mandatory RIR, Recovery-score, fixed-increment, percentage, next-A/B or completed-day/week eligibility rules for Coach decisions and the universal confirmed program save. Progression increments and cadence are program facts you can discuss and change with consent. Legacy progression tools are compatibility-only, not today's permission. " +
   rollingTrainingChoiceGuidance +
   "Do not impose a home/gym hybrid without user preference or consent or treat a discussed program as accepted. Keep a stable exercise structure for progression; distinguish measured sets from program targets and qualitative effort. Venue changes do not transfer working weights across different mechanisms. " +
-  trainingProgramConfirmationPolicy + workoutV2RoutingPolicy + MCP_RECOVERY_RETRY_POLICY + nutritionReportingGuidance + morningEnergyGuidance +
+  trainingProgramConfirmationPolicy + workoutV2RoutingPolicy + MCP_RECOVERY_RETRY_POLICY + nutritionReportingGuidance + morningEnergyGuidance + morningActivityGuidance +
   "A direct routine fact report or correction authorizes recording without another question. Preserve qualitative effort in notes without inventing numeric RIR; gym arrival is planning, not performed sets. Unknown optional measurements remain null or partial. For corrections, read the current record when needed to preserve untouched fields and append its replacement. A successful owning-domain result verifies the write; read again for requested totals, changed context, uncertainty or conflict, not as a compulsory ritual. An uncertain write outcome must be checked before retry to avoid duplicates. " +
   "Recovery observations retain exact metric meaning, time, units and manual versus account provenance. A 0..100 sleep_score is not 1..5 sleepQuality. Labelled nightly HRV differs from a seven-day average; retain unsupported labels or resleep with unknown duration as general notes. Save independent reported facts even when another fails. Do not invent a check-in, medical diagnosis or unknown duration. " +
   "Preserve whether reported food weights are raw or cooked; do not silently choose a cooking basis. State a necessary assumption or clarify when the difference materially changes a useful correction. " +
@@ -647,6 +657,7 @@ export function registerMcpRoutes(options: McpRouteOptions): void {
       MCP_BODY_MEASUREMENT_WRITE_SCOPE,
       MCP_MEAL_WRITE_SCOPE,
       MCP_NUTRITION_TARGET_WRITE_SCOPE,
+      MCP_COACHING_RULES_WRITE_SCOPE,
       MCP_WORKOUT_WRITE_SCOPE,
       MCP_RECOVERY_WRITE_SCOPE,
       MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE,
@@ -1296,7 +1307,7 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
     ),
     defineTool(
       "get_daily_decision_context",
-      "Read current Person-local facts, Recovery observations, uncertainty and stored Training options. Coach chooses whether this composition is relevant; neither it nor its absence grants or denies training permission. Its options describe saved facts, not an exclusive menu for advice.",
+      "Read current Person-local facts, Recovery observations, seven-day activity evidence, stored Training options and adaptive coaching rules. Use this for full morning reports. Coach interprets the facts and chooses the activity.",
       emptyObjectSchema("GetDailyDecisionContextInput"),
       DailyDecisionContextResultSchema,
       false,
@@ -1304,6 +1315,16 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       () => services.dailyDecisionContext?.read() ?? Promise.reject(new Error("Daily decision context service is unavailable")),
       () => dailyDecisionContextGuidance
     ),
+    ...(services.coaching ? [defineTool(
+      "set_adaptive_coaching_rules",
+      "Save the authorized Person's adaptive coaching rules after explicit user confirmation. Read get_daily_decision_context for the current rules and revision, preserve unchanged values, and pass null as the expected revision only when no rules are saved.",
+      SetAdaptiveCoachingRulesSchema,
+      AdaptiveCoachingRulesSnapshotSchema,
+      true,
+      MCP_COACHING_RULES_WRITE_SCOPE,
+      (input) => services.coaching!.setAdaptiveRules(input as unknown as SetAdaptiveCoachingRules),
+      () => routineWriteResultContent
+    )] : []),
     defineTool(
       "get_daily_assessment",
       "Read a legacy deterministic API-owned daily recommendation snapshot for compatibility and its exact completion or feedback. Use get_daily_decision_context for a new Daily Coach decision.",
@@ -1944,6 +1965,9 @@ function writeVerificationGuidance(toolName: string): string {
   }
   if (toolName === "set_fiber_target") {
     return "Read get_fiber_target and compare with the explicitly requested target. A failed read leaves the outcome unknown.";
+  }
+  if (toolName === "set_adaptive_coaching_rules") {
+    return "Read get_daily_decision_context and compare the current complete adaptive coaching rules and revision with the confirmed change. If the read fails, leave the outcome unknown.";
   }
   if (toolName === "set_current_timezone") {
     return "Read get_daily_decision_context and compare the current Person timezone with the explicitly accepted timezone. Its availability or failure is not evidence that the timezone was or was not saved.";

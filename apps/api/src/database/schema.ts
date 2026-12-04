@@ -459,6 +459,23 @@ export const persons = pgTable("persons", {
     .notNull()
 }, (table) => [check("persons_fiber_target_range", sql`${table.fiberTargetG} > 0 AND ${table.fiberTargetG} <= 1000`)]);
 
+/** Durable rules for the Person's LLM Coach across authorized clients. */
+export const adaptiveCoachingRules = pgTable("adaptive_coaching_rules", {
+  personId: uuid("person_id").primaryKey().references(() => persons.id),
+  revision: integer("revision").notNull(),
+  mode: text("mode").$type<"adaptive">().notNull(),
+  strengthSessionsMin: integer("strength_sessions_min").notNull(),
+  strengthSessionsMax: integer("strength_sessions_max").notNull(),
+  moderateAerobicMinutesTarget: integer("moderate_aerobic_minutes_target").notNull(),
+  gradualAerobicBuild: boolean("gradual_aerobic_build").notNull(),
+  preserveProgram: boolean("preserve_program").notNull()
+}, (table) => [
+  check("adaptive_coaching_rules_revision_check", sql`${table.revision} > 0`),
+  check("adaptive_coaching_rules_mode_check", sql`${table.mode} = 'adaptive'`),
+  check("adaptive_coaching_rules_strength_check", sql`${table.strengthSessionsMin} >= 0 AND ${table.strengthSessionsMax} >= ${table.strengthSessionsMin}`),
+  check("adaptive_coaching_rules_aerobic_check", sql`${table.moderateAerobicMinutesTarget} >= 0`)
+]);
+
 /** Person-owned pointer to one externally hosted assistant conversation. */
 export const chatAssistantConversationBindings = pgTable(
   "chat_assistant_conversation_bindings",

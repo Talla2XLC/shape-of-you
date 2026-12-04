@@ -104,6 +104,7 @@ export type DailyDecisionFactsRead =
       readonly facts: DailyDecisionFacts;
       readonly activeTrainingProgramVersionId: string | null;
       readonly trainingNextStep: NextTrainingStep | undefined;
+      readonly recentTrainingLoads: ReadonlyMap<string, { readonly value: number; readonly basisVersion: string }>;
     };
 
 function median(values: readonly number[]): number | null {
@@ -421,7 +422,7 @@ export class DailyAssessmentService {
       this.nutrition.getDataCoverage(coverageFrom, localDate, localDate),
       this.weights.getDataCoverage(coverageFrom, localDate, localDate),
       this.recovery.listPersonalBaselineDays(baselineFrom, localDate),
-      this.training.listPersonalBaselineDays(baselineFrom, localDate),
+      this.training.listPersonalBaselineDays(baselineFrom, localDate, mode === "facts"),
       this.contextNotes.listForLocalDateRange(baselineFrom, localDate),
       this.training.listTrainingFactsForLocalDateRange(densityDates[0]!, densityDates[4]!)
     ]);
@@ -637,7 +638,18 @@ export class DailyAssessmentService {
           movement
         },
         activeTrainingProgramVersionId: facts.activeTrainingProgramVersionId,
-        trainingNextStep: facts.trainingNextStep
+        trainingNextStep: facts.trainingNextStep,
+        recentTrainingLoads: new Map(trainingBaselineDays
+          .filter(day => day.localDate >= shiftLocalDate(localDate, -6))
+          .flatMap(day => {
+            if (day.garminExerciseLoad !== undefined) {
+              return [[day.localDate, { value: day.garminExerciseLoad, basisVersion: "garmin_activity_training_load_v1" }] as const];
+            }
+            if (day.trainingLoad !== null && day.loadBasisVersion !== null && !day.incompatibleLoadSources) {
+              return [[day.localDate, { value: day.trainingLoad, basisVersion: day.loadBasisVersion }] as const];
+            }
+            return [];
+          }))
       };
     }
     const baseEvaluation = evaluateDailyAssessmentV5(facts);

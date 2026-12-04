@@ -24,6 +24,7 @@ export const initialOAuthResourceScopes = [
   "daily-recommendation-feedback:write",
   "meal:write",
   "nutrition-target:write",
+  "coaching-rules:write",
   "person:read",
   "person-timezone:write",
   "recovery:write",

@@ -38,6 +38,7 @@ describe("predefined OAuth clients", () => {
           "daily-recommendation-feedback:write",
           "meal:write",
           "nutrition-target:write",
+          "coaching-rules:write",
           "recovery:write",
           "workout:write"
         ],

@@ -314,7 +314,7 @@ export interface TrainingStore {
   /** Recomputes the exact date-scoped next-step policy from one database snapshot. */
   readNextTrainingStep(personId: string, localDate: string): Promise<NextTrainingStep>;
   /** Reads bounded owner-consolidated Training days for personal assessment. */
-  listPersonalBaselineDays(personId: string, from: string, to: string): Promise<readonly TrainingBaselineDay[]>;
+  listPersonalBaselineDays(personId: string, from: string, to: string, includeGarminExerciseLoad?: boolean): Promise<readonly TrainingBaselineDay[]>;
   createExercise(personId: string, input: CreateExercise): Promise<Exercise>;
   appendExerciseVersion(
     personId: string,
@@ -710,9 +710,10 @@ export class TrainingRepository implements TrainingStore {
   public listPersonalBaselineDays(
     personId: string,
     from: string,
-    to: string
+    to: string,
+    includeGarminExerciseLoad = false
   ): Promise<readonly TrainingBaselineDay[]> {
-    return readTrainingBaselineDays(this.database.pool, personId, from, to);
+    return readTrainingBaselineDays(this.database.pool, personId, from, to, includeGarminExerciseLoad);
   }
 
   public async listTrustedExternalActivityTitles(

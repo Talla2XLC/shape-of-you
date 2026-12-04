@@ -4,6 +4,7 @@ export * from "./daily-context-note.js";
 export * from "./daily-projection.js";
 export * from "./daily-assessment.js";
 export * from "./daily-decision-context.js";
+export * from "./adaptive-coaching-rules.js";
 export * from "./daily-recommendation-feedback.js";
 export * from "./daily-recommendation-completion.js";
 export * from "./coaching.js";
