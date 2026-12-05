@@ -339,8 +339,15 @@ describe("next training step", () => {
       externalActivities: [{ ...cardio, id: "00000000-0000-4000-8000-000000000205", distanceMeters: null }]
     })).toMatchObject({
       state: "needs_classification",
-      question: "Силовая 2026-09-22 — 1 — A, 2 — B или не по этой программе?"
+      question: "Активность 2026-09-22 — это силовая 1 — A, 2 — B или не по этой программе?"
     });
+  });
+
+  it("does not ask for strength classification for FIT cardio with no recorded distance", () => {
+    expect(evaluateNextTrainingStep({
+      program: activeProgram, localDate: "2026-09-22", sessions: [],
+      externalActivities: [{ ...cardio, distanceMeters: null, fitSports: ["swimming"] }]
+    })).toMatchObject({ state: "training_options", strength: { reason: "sequence_start" } });
   });
 
   it("uses an exact external classification as cadence evidence without session details", () => {

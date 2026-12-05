@@ -213,6 +213,8 @@ export interface ExternalActivityFact extends Omit<ImportExternalActivity, "cons
   readonly classification: ExternalActivityProgramClassification | null;
   /** True when any fact in this correction lineage is covered by a current real session. */
   readonly sessionCovered: boolean;
+  /** Sports in the current consent-scoped FIT details, when requested. */
+  readonly fitSports?: readonly string[];
 }
 
 interface ActivityLinkSessionRow {
@@ -306,7 +308,7 @@ export interface TrainingStore {
   /** Lists every current external-activity revision for one Person-local date. */
   listExternalActivitiesForLocalDate(personId: string, localDate: string): Promise<readonly ExternalActivityFact[]>;
   /** Lists current external-activity revisions within one bounded Person-local date range. */
-  listExternalActivitiesForLocalDateRange(personId: string, from: string, to: string): Promise<readonly ExternalActivityFact[]>;
+  listExternalActivitiesForLocalDateRange(personId: string, from: string, to: string, includeFitSports?: boolean): Promise<readonly ExternalActivityFact[]>;
   /** Reports whether connected activity history is complete enough for a comparison ending on the requested day. */
   hasCompleteConnectedActivityHistory(personId: string, localDate: string, timezone: string): Promise<boolean>;
   /** Reads immutable workout names and title authority for current sessions on one date. */
@@ -529,6 +531,7 @@ type ActivityLineageClassificationRow = {
   readonly workout_position: number | null;
   readonly classification_created_at: Date | string | null;
   readonly session_covered: boolean;
+  readonly fit_sports?: string[];
 };
 
 function serializeActivityClassification(
@@ -559,8 +562,26 @@ function serializeActivityClassification(
 async function readActivityLineageClassification(
   executor: Pick<DatabaseContext["db"], "execute"> | DatabaseTransaction,
   personId: string,
-  activityId: string
+  activityId: string,
+  detailsConnectionId?: string
 ): Promise<ActivityLineageClassificationRow | null> {
+  const sports = detailsConnectionId === undefined ? sql`` : sql`, array(
+    select distinct session.sport #>> '{}' as sport
+      from external_activity_details detail
+      join integration_connections integration on integration.id = detail.connection_id
+        and integration.person_id = detail.person_id and integration.consent_id = detail.consent_id
+      join recovery_consents consent on consent.id = detail.consent_id and consent.person_id = detail.person_id
+      join recovery_connections recovery on recovery.id = consent.connection_id and recovery.person_id = detail.person_id
+      cross join lateral jsonb_path_query(detail.payload, '$.sessions[*].sport ? (@.type() == "string")') session(sport)
+     where detail.person_id = ${personId} and detail.connection_id = ${detailsConnectionId}
+       and detail.lineage_root_activity_id = root.root_id
+       and integration.lifecycle in ('active', 'degraded') and integration.import_enabled
+       and consent.status = 'active' and consent.integration_import_scopes @> ARRAY['training']::text[]
+       and recovery.status = 'active' and recovery.erasure_requested_at is null
+       and nullif(session.sport #>> '{}', '') is not null
+       and not exists (select 1 from external_activity_details successor where successor.supersedes_id = detail.id)
+     order by sport
+  ) as fit_sports`;
   const result = await executor.execute(sql<ActivityLineageClassificationRow>`
     with recursive lineage as (
       select id, supersedes_id
@@ -596,7 +617,7 @@ async function readActivityLineageClassification(
                 select 1 from workout_sessions successor
                  where successor.supersedes_id = session.id
               )
-           ) as session_covered
+           ) as session_covered${sports}
       from root
       left join external_activity_program_classifications current_class
         on current_class.person_id = ${personId}
@@ -1226,7 +1247,7 @@ export class TrainingRepository implements TrainingStore {
   private async readExternalActivities(
     transaction: DatabaseTransaction,
     personId: string,
-    options: { readonly limit?: number; readonly from?: string; readonly to?: string }
+    options: { readonly limit?: number; readonly from?: string; readonly to?: string; readonly fitSports?: "garmin" | "classification" }
   ): Promise<readonly ExternalActivityFact[]> {
     const successor = alias(integrationActivityFacts, "external_activity_successor");
     const conditions = [
@@ -1245,10 +1266,13 @@ export class TrainingRepository implements TrainingStore {
     const rows = options.limit === undefined ? await query : await query.limit(options.limit);
     const activities: ExternalActivityFact[] = [];
     for (const row of rows) {
+      const readFitSports = (row.garminAttributed || row.sourceProvider === "garmin_personal") &&
+        (options.fitSports === "garmin" || (options.fitSports === "classification" && row.distanceMeters === null && row.durationSeconds >= 1200));
       const lineage = await readActivityLineageClassification(
         transaction,
         personId,
-        row.id
+        row.id,
+        readFitSports ? row.connectionId : undefined
       );
       if (!lineage) {
         throw new Error("External activity correction lineage is broken");
@@ -1276,7 +1300,8 @@ export class TrainingRepository implements TrainingStore {
         sourceProvider: row.sourceProvider, garminAttributed: row.garminAttributed,
         supersedesId: row.supersedesId,
         classification: serializeActivityClassification(lineage),
-        sessionCovered: lineage.session_covered
+        sessionCovered: lineage.session_covered,
+        ...(lineage.fit_sports === undefined ? {} : { fitSports: lineage.fit_sports })
       });
     }
     return activities;
@@ -1296,9 +1321,9 @@ export class TrainingRepository implements TrainingStore {
   }
 
   /** {@inheritDoc TrainingStore.listExternalActivitiesForLocalDateRange} */
-  public listExternalActivitiesForLocalDateRange(personId: string, from: string, to: string): Promise<readonly ExternalActivityFact[]> {
+  public listExternalActivitiesForLocalDateRange(personId: string, from: string, to: string, includeFitSports = false): Promise<readonly ExternalActivityFact[]> {
     return this.database.db.transaction((transaction) =>
-      this.readExternalActivities(transaction, personId, { from, to })
+      this.readExternalActivities(transaction, personId, { from, to, ...(includeFitSports ? { fitSports: "garmin" } : {}) })
     );
   }
 
@@ -1512,7 +1537,7 @@ export class TrainingRepository implements TrainingStore {
     const externalActivities = await this.readExternalActivities(
       transaction,
       personId,
-      { from: weekStart, to: localDate }
+      { from: weekStart, to: localDate, fitSports: "classification" }
     );
     const priorClassified = program === null ? [] : await this.readPriorClassifiedTraining(
       transaction, personId, program.id, weekStart

@@ -515,12 +515,14 @@ export class TrainingService {
     return this.store.listWorkoutSessionsForLocalDateRange(this.personContext.getPersonId(), from, to);
   }
 
-  /** Reads complete current manual and connected facts for a bounded local-date window. */
-  public async listTrainingFactsForLocalDateRange(from: string, to: string): Promise<{
+  /** Reads current manual and connected facts for up to 32 dates, optionally including consent-scoped FIT sports. */
+  public async listTrainingFactsForLocalDateRange(from: string, to: string, includeFitSports = false): Promise<{
     readonly sessions: readonly WorkoutSession[];
     readonly externalActivities: readonly (ExternalActivitySummary & {
       readonly sessionCovered: boolean;
       readonly supersedesId: string | null;
+      readonly sourceProvider: string;
+      readonly fitSports?: readonly string[];
     })[];
   }> {
     const cursor = new Date(`${from}T00:00:00.000Z`);
@@ -532,14 +534,16 @@ export class TrainingService {
     const personId = this.personContext.getPersonId();
     const [sessions, activities] = await Promise.all([
       this.store.listWorkoutSessionsForLocalDateRange(personId, from, to),
-      this.store.listExternalActivitiesForLocalDateRange(personId, from, to)
+      this.store.listExternalActivitiesForLocalDateRange(personId, from, to, includeFitSports)
     ]);
     return {
       sessions,
       externalActivities: activities.map((activity) => ({
         ...toExternalActivitySummary(activity),
         sessionCovered: activity.sessionCovered,
-        supersedesId: activity.supersedesId
+        supersedesId: activity.supersedesId,
+        sourceProvider: activity.sourceProvider,
+        ...(activity.fitSports === undefined ? {} : { fitSports: activity.fitSports })
       }))
     };
   }

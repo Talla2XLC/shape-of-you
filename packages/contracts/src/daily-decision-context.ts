@@ -10,9 +10,13 @@ import {
 } from "./daily-assessment.js";
 import {
   CurrentRecoveryContextResultSchema,
-  type CurrentRecoveryContext
+  QualitativeSubjectiveObservationDetailSchema,
+  RecoveryObservationSchema,
+  SubjectiveObservationDetailSchema,
+  type CurrentRecoveryContext,
+  type RecoveryObservation
 } from "./recovery.js";
-import { NextTrainingStepSchema, type NextTrainingStep } from "./training.js";
+import { ExternalActivitySummarySchema, NextTrainingStepSchema, type ExternalActivitySummary, type NextTrainingStep } from "./training.js";
 import { AdaptiveCoachingRulesSnapshotSchema, type AdaptiveCoachingRulesSnapshot } from "./adaptive-coaching-rules.js";
 import { CoachingSettingsSnapshotSchema, type CoachingSettingsSnapshot } from "./coaching-settings.js";
 import { PhysicalGoalVersionSchema, type PhysicalGoalVersion } from "./physical-goal.js";
@@ -112,8 +116,24 @@ export interface DailyRecentTrainingActivity {
   readonly unresolvedStrengthActivities: number;
 }
 
-/** A current subjective context note on the report date. */
+/** A current version of a subjective context note, with its original local date. */
 export type DailyDecisionContextNote = Pick<DailyContextNote, "id" | "localDate" | "contextKind" | "text">;
+
+/** Dated subjective facts from before the report date, never current wellbeing signals. */
+export interface DailyHistoricalRecovery {
+  readonly contextNotes: readonly DailyDecisionContextNote[];
+  readonly observations: readonly (Pick<RecoveryObservation, "id" | "localDate" | "observedFrom" | "observedUntil" | "quality"> & {
+    readonly detail: Extract<RecoveryObservation["detail"], { readonly type: "subjective" }>;
+  })[];
+}
+
+/** One current Garmin activity. FIT sport does not establish whether it was a warmup. */
+export interface DailyGarminActivity extends Pick<ExternalActivitySummary,
+  "id" | "name" | "localDate" | "occurredAt" | "durationSeconds"
+> {
+  readonly fitSports: readonly string[];
+  readonly sessionEvidence: "linked_session" | "possible_overlap" | "unlinked";
+}
 
 const recentTrainingActivitySchema = {
   type: "object",
@@ -137,6 +157,45 @@ const dailyDecisionContextNoteSchema = {
     localDate: DailyContextNoteSchema.properties.localDate,
     contextKind: DailyContextNoteSchema.properties.contextKind,
     text: DailyContextNoteSchema.properties.text
+  }
+} as const;
+
+const recoveryProperties = RecoveryObservationSchema.properties;
+const dailyHistoricalRecoverySchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["contextNotes", "observations"],
+  properties: {
+    contextNotes: { type: "array", items: dailyDecisionContextNoteSchema },
+    observations: { type: "array", items: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "localDate", "observedFrom", "observedUntil", "quality", "detail"],
+      properties: {
+        id: recoveryProperties.id,
+        localDate: recoveryProperties.localDate,
+        observedFrom: recoveryProperties.observedFrom,
+        observedUntil: recoveryProperties.observedUntil,
+        quality: recoveryProperties.quality,
+        detail: { oneOf: [SubjectiveObservationDetailSchema, QualitativeSubjectiveObservationDetailSchema] }
+      }
+    } }
+  }
+} as const;
+
+const activityProperties = ExternalActivitySummarySchema.properties;
+const dailyGarminActivitySchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "name", "localDate", "occurredAt", "durationSeconds", "fitSports", "sessionEvidence"],
+  properties: {
+    id: activityProperties.id,
+    name: activityProperties.name,
+    localDate: activityProperties.localDate,
+    occurredAt: activityProperties.occurredAt,
+    durationSeconds: activityProperties.durationSeconds,
+    fitSports: { type: "array", uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 64 } },
+    sessionEvidence: { enum: ["linked_session", "possible_overlap", "unlinked"] }
   }
 } as const;
 
@@ -173,6 +232,10 @@ export type DailyDecisionContextResult = (
       readonly recentActivityEvidence?: readonly DailyActivityEvidence[];
       /** Current notes for the report date. Their text is subjective evidence. */
       readonly contextNotes?: readonly DailyDecisionContextNote[];
+      /** Subjective evidence from the two preceding Person-local dates. */
+      readonly historicalRecovery?: DailyHistoricalRecovery;
+      /** Individual Garmin episodes over seven local dates, independent of daily moderate minutes. */
+      readonly recentGarminActivities?: readonly DailyGarminActivity[];
       /** Confirmed training occurrences independent of the active program. */
       readonly recentTrainingActivity?: DailyRecentTrainingActivity;
       readonly training: {
@@ -220,6 +283,8 @@ export const DailyDecisionContextResultSchema = {
         ...settingsAndGoalsProperties,
         recentActivityEvidence: { type: "array", minItems: 7, maxItems: 7, items: dailyActivityEvidenceSchema },
         contextNotes: { type: "array", items: dailyDecisionContextNoteSchema },
+        historicalRecovery: dailyHistoricalRecoverySchema,
+        recentGarminActivities: { type: "array", items: dailyGarminActivitySchema },
         recentTrainingActivity: recentTrainingActivitySchema,
         training: {
           type: "object",

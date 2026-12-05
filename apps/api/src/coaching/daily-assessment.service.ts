@@ -11,6 +11,8 @@ import type {
   DailyAssessmentResult,
   DailyDecisionContextNote,
   DailyDecisionFacts,
+  DailyGarminActivity,
+  DailyHistoricalRecovery,
   DailyRecentTrainingActivity,
   DailyAssessmentV6UsedFacts,
   DailyRecommendationFeedbackList,
@@ -46,7 +48,7 @@ import {
   type PersonalAssessmentEvidenceDay
 } from "../domain/personalized-daily-assessment.js";
 import { activePersonalBaselinePolicy } from "../domain/personal-baseline.js";
-import { countUncoveredExternalActivities, qualifiesAsLightCardio, trainingPolicyWindowStart } from "../domain/training.js";
+import { countUncoveredExternalActivities, projectRecentGarminActivities, qualifiesAsLightCardio, trainingPolicyWindowStart } from "../domain/training.js";
 import { evaluateTrainingProgression } from "../domain/training-progression.js";
 import { buildCoverageDirection, shiftLocalDate } from "../progress-overview/progress-data-coverage.policy.js";
 import { NutritionService } from "../nutrition/nutrition.service.js";
@@ -108,6 +110,8 @@ export type DailyDecisionFactsRead =
       readonly trainingNextStep: NextTrainingStep | undefined;
       readonly recentTrainingLoads: ReadonlyMap<string, { readonly value: number; readonly basisVersion: string }>;
       readonly contextNotes: readonly DailyDecisionContextNote[];
+      readonly historicalRecovery: DailyHistoricalRecovery;
+      readonly recentGarminActivities: readonly DailyGarminActivity[];
       readonly recentTrainingActivity: DailyRecentTrainingActivity;
     };
 
@@ -430,7 +434,8 @@ export class DailyAssessmentService {
       this.contextNotes.listForLocalDateRange(baselineFrom, localDate),
       this.training.listTrainingFactsForLocalDateRange(
         mode === "facts" ? trainingPolicyWindowStart(localDate) : densityDates[0]!,
-        mode === "facts" ? localDate : densityDates[4]!
+        mode === "facts" ? localDate : densityDates[4]!,
+        mode === "facts"
       )
     ]);
     const recentTrainingActivity = mode === "facts"
@@ -631,9 +636,18 @@ export class DailyAssessmentService {
       : { status: "unavailable", summary: null, current: null };
     if (mode === "facts") {
       if (recentTrainingActivity === null) throw new Error("Missing recent training facts");
-      const currentContextNotes = contextNotes.items
-        .filter(note => note.localDate === localDate)
+      const recentNotes = contextNotes.items
+        .filter(note => note.localDate >= recentFrom && note.localDate <= localDate)
         .map(({ id, localDate: noteDate, contextKind, text }) => ({ id, localDate: noteDate, contextKind, text }));
+      const currentContextNotes = recentNotes.filter(note => note.localDate === localDate);
+      const historicalRecovery: DailyHistoricalRecovery = {
+        contextNotes: recentNotes.filter(note => note.localDate < localDate),
+        observations: sortedObservations.flatMap(({ id, localDate: date, observedFrom, observedUntil, quality, detail }) =>
+          detail.type === "subjective" && date >= recentFrom && date < localDate
+            ? [{ id, localDate: date, observedFrom, observedUntil, quality, detail }]
+            : [])
+      };
+      const recentGarminActivities = projectRecentGarminActivities(densityTraining.sessions, densityTraining.externalActivities);
       const summary = Object.fromEntries(Object.entries(facts.summary).filter(
         ([key]) => key !== "recoveryRiskLevel" && key !== "recoveryHardStop"
       )) as DailyDecisionFacts["summary"];
@@ -641,7 +655,8 @@ export class DailyAssessmentService {
         state: "available", localDate, timezone,
         evidenceChecksum: createHash("sha256").update(JSON.stringify({
           policyVersion: "daily-decision-context-v1", localDate, timezone,
-          facts, personalCalculation: personal.calculation, movement, currentContextNotes, recentTrainingActivity
+          facts, personalCalculation: personal.calculation, movement, currentContextNotes, recentTrainingActivity,
+          historicalRecovery, recentGarminActivities
         })).digest("hex"),
         facts: {
           summary,
@@ -654,6 +669,8 @@ export class DailyAssessmentService {
         activeTrainingProgramVersionId: facts.activeTrainingProgramVersionId,
         trainingNextStep: facts.trainingNextStep,
         contextNotes: currentContextNotes,
+        historicalRecovery,
+        recentGarminActivities,
         recentTrainingActivity,
         recentTrainingLoads: new Map(trainingBaselineDays
           .filter(day => day.localDate >= shiftLocalDate(localDate, -6))

@@ -98,6 +98,8 @@ export class DailyDecisionContextService {
         physicalGoals,
         recentActivityEvidence,
         contextNotes: assessment.contextNotes,
+        historicalRecovery: assessment.historicalRecovery,
+        recentGarminActivities: assessment.recentGarminActivities,
         recentTrainingActivity: assessment.recentTrainingActivity,
         ...(connectedNutritionDay ? { connectedNutritionDay } : {}),
         ...(connectedDailyFitness.length ? { connectedDailyFitness } : {}),
