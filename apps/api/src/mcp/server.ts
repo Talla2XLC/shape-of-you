@@ -342,7 +342,7 @@ const nutritionReportingGuidance =
 
 const morningEnergyGuidance =
   "For a full morning report, give weight and trend, sleep, HRV, resting heart rate, Body Battery, prior-day energy balance, then nutrition and training advice. Call get_recent_energy_balance with today's local date and timezone for the previous seven dates. Include dates with known unlogged intake as incompleteIntakeDates. " +
-  "Show recorded intake, Garmin total expenditure, signed estimated balance and accumulated balance with its number of covered days. Recorded intake can omit meals. Keep unsaved estimates separate; never infer a deficit from incomplete intake, absent totals or the calorie target. Compare with available seven-day average weight and show sample coverage. ";
+  "Show recorded intake and Garmin total expenditure separately. Label a provisional balance as provisional. complete_by_available_evidence means Garmin provided total and components plus a wellness cutoff at the local day boundary. It can still be corrected and does not prove all meals were recorded. Use observedThrough as provider coverage and updatedAt as the time Shape of You stored the energy revision. Keep both distinct from sync time. Show the accumulated estimate with provisional and confirmed day counts; distinguish the confirmed-coverage subtotal when available. Keep unavailable totals and incomplete intake unknown, never zero or an inferred deficit. Compare with available seven-day average weight and show sample coverage. ";
 
 const morningActivityGuidance =
   "In every full morning report, recommend one concrete activity for today and briefly explain why. Read get_daily_decision_context for the current Person facts and saved adaptive coaching rules. Consider strength A, strength B, cardio, active recovery and rest without a fixed weekday or a default priority. Weigh sleep, HRV, resting heart rate and Body Battery relative to available baselines, subjective wellbeing, muscle-specific recovery, recent strength and cardio history, seven-day training load, nutrition and estimated energy balance. Use get_training_context_v2 and list_daily_context_notes when relevant details are missing, and use direct user reports. Missing or stale measurements stay unknown; ask only when the answer materially changes the recommendation. " +
@@ -1500,7 +1500,7 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
     ...(services.dailyProjection.recentEnergyBalance ? [
       defineTool(
         "get_recent_energy_balance",
-        "Read signed energy estimates and weight trend for the seven Person-local dates before localDate. Pass dates with known unlogged intake as incompleteIntakeDates.",
+        "Read signed energy estimates and weight trend for the seven Person-local dates before localDate, including Garmin coverage, data cutoffs and energy revision times. Pass dates with known unlogged intake as incompleteIntakeDates.",
         RecentEnergyBalanceQuerySchema, RecentEnergyBalanceSchema, false, MCP_READ_SCOPE,
         (input) => services.dailyProjection.recentEnergyBalance!(input as RecentEnergyBalanceQuery),
         () => coachResultContent(morningEnergyGuidance, dailyCoachReplyShape)

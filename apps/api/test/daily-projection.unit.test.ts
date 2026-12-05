@@ -91,7 +91,37 @@ describe("DailyProjectionService", () => {
     ]);
     expect(result).toMatchObject({
       accumulatedBalanceKcal: -1200, balanceDayCount: 2, averageWeightKg: 80,
+      balanceCoverage: { provisionalDayCount: 2, confirmedDayCount: 0, unavailableDayCount: 5, confirmedAccumulatedBalanceKcal: null },
       weightDayCount: 2, previousAverageWeightKg: 82, previousWeightDayCount: 1
     });
+  });
+
+  it("checks the reported local cutoff without relying on the profile timezone across DST", async () => {
+    const asOf = "2026-10-30T00:00:00Z";
+    const day = (localDate: string, observedThrough: string, observedThroughLocal: string | null, activeExpenditureKcal: number | null = 0) => ({
+      localDate, provider: "garmin_personal", timezone: "UTC", withdrawn: false,
+      values: { totalExpenditureKcal: 1900, activeExpenditureKcal, restingExpenditureKcal: 1900 },
+      energyEvidence: { updatedAt: asOf, observedThrough, observedThroughLocal }
+    });
+    const service = new DailyProjectionService(
+      { listForLocalDateRange: vi.fn().mockResolvedValue([]) } as never, {} as never,
+      { listMealsForLocalDateRange: vi.fn().mockResolvedValue([]) } as never,
+      {} as never, {} as never, {} as never, {} as never,
+      { isConfigured: () => true, fitness: vi.fn().mockResolvedValue({ items: [
+        day("2026-10-25", "2026-10-25T23:00:00Z", "2026-10-26T00:00:00.000"),
+        day("2026-10-26", "2026-10-26T22:00:00Z", "2026-10-26T23:00:00.000"),
+        day("2026-10-27", "2026-10-27T23:00:00Z", "2026-10-28T00:00:00.000", null),
+        day("2026-10-28", "2026-10-30T23:00:00Z", "2026-10-29T00:00:00.000"),
+        day("2026-10-29", "2026-10-29T23:00:00Z", null)
+      ] }) } as never
+    );
+    const { days } = await service.recentEnergyBalance({ localDate: "2026-10-31", timezone: "UTC" });
+    expect(days.slice(1, 6)).toMatchObject([
+      { garminExpenditure: { status: "complete_by_available_evidence", dayBoundaryReached: true, activeKcal: 0 }, balanceStatus: "unavailable" },
+      { garminExpenditure: { status: "provisional", dayBoundaryReached: false } },
+      { garminExpenditure: { status: "provisional", dayBoundaryReached: true, activeKcal: null } },
+      { garminExpenditure: { status: "provisional", dayBoundaryReached: false } },
+      { garminExpenditure: { status: "provisional", dayBoundaryReached: false, observedThroughLocal: null } }
+    ]);
   });
 });

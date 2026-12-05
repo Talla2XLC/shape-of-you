@@ -190,7 +190,13 @@ export class GarminPersonalProvider {
         (nutritionResponse == null) && (fitnessAgeResponse == null || Array.isArray(fitnessAgeResponse) && fitnessAgeResponse.length === 0) &&
         (batteryResponse == null || Array.isArray(batteryResponse) && batteryResponse.length === 0)) continue;
       const zone = timezone ?? invalid();
-      const day = summary ? connectedDay(summary, date, zone) : { identity: date, localDate: date, timezone: zone };
+      const chronology = optionalRecord(summary?.wellnessChronology);
+      const observedThrough = chronology.endTimestampGmt == null ? null : gmtTimestamp(chronology.endTimestampGmt);
+      const day = summary
+        ? connectedDay(summary, date, zone, summary.includesWellnessData === false ? null : {
+          observedThrough, observedThroughLocal: pairedLocalCutoff(chronology.endTimestampLocal, observedThrough)
+        })
+        : { identity: date, localDate: date, timezone: zone };
       let fitnessAge: NonNullable<ProviderConnectedDayRecord["fitness"]>["fitnessAge"] | undefined;
       if (fitnessAgeResponse !== undefined) {
         fitnessAge = null;
@@ -221,7 +227,6 @@ export class GarminPersonalProvider {
       if (!summary && !Object.keys(sleepRecord).length && !Object.keys(heartRecord).length && !hrvByDate.has(date) && !(Array.isArray(batteryResponse) && batteryResponse.length)) continue;
       const battery = optionalRecord(summary?.bodyBattery);
       const movement = optionalRecord(summary?.movement);
-      const chronology = optionalRecord(summary?.wellnessChronology);
       const bodyBatteryMinimum = numberOrNull(battery.minValue, 5, 100);
       const bodyBatteryMaximum = numberOrNull(battery.maxValue, 5, 100);
       const bodyBatteryLatest = numberOrNull(battery.latestValue, 5, 100);
@@ -236,7 +241,7 @@ export class GarminPersonalProvider {
       if (steps !== null && !Number.isInteger(steps)) invalid();
       wellness.push({
         identity: date, localDate: date, timezone: timezone ?? invalid(),
-        updatedAt: chronology.endTimestampGmt == null ? null : gmtTimestamp(chronology.endTimestampGmt),
+        updatedAt: observedThrough,
         totalSleepMinutes: sleepSeconds === null ? null : Math.round(sleepSeconds / 60),
         sleepScore: numberOrNull(optionalRecord(optionalRecord(sleepRecord.sleepScores).overall).value, 0, 100), restingHeartRate: numberOrNull(heartRecord.restingHeartRate, 1, 300),
         averageSleepingHeartRate: numberOrNull(sleepRecord.avgHeartRate, 1, 300), hrvRmssd: numberOrNull(hrvByDate.get(date)?.lastNightAvg, 1, 1000),
@@ -422,6 +427,20 @@ function gmtTimestamp(value: unknown): string {
   const date = new Date(input.replace(" ", "T").replace(/Z$/, "") + "Z");
   if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== input.slice(0, 10)) invalid();
   return date.toISOString();
+}
+
+function pairedLocalCutoff(value: unknown, gmt: string | null): string | null {
+  if (typeof value !== "string" || gmt === null) return null;
+  const match = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d(?:\.\d{1,9})?)(Z|[+-]\d\d:\d\d)?$/.exec(value);
+  if (!match) return null;
+  const wall = Date.parse(`${match[1]}T${match[2]}Z`);
+  const instant = Date.parse(gmt);
+  if (!Number.isFinite(wall) || Math.abs(wall - instant) > 14 * 3_600_000 || (wall - instant) % 60_000 !== 0)
+    return null;
+  if (match[3] && Date.parse(`${match[1]}T${match[2]}${match[3]}`) !== instant)
+    return null;
+  const normalized = new Date(wall).toISOString();
+  return normalized.slice(0, 10) === match[1] ? normalized.slice(0, -1) : null;
 }
 function dateInTimezone(value: string, timezone: string): string {
   const parts = new Intl.DateTimeFormat("en", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(value));

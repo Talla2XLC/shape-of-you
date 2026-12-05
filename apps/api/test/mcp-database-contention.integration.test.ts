@@ -7,8 +7,9 @@ import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "@shape-of-you/config";
+import type { GarminPersonalConnection } from "@shape-of-you/contracts";
 import { buildApp, getFastifyInstance } from "../src/app.js";
-import { RequestPersonContext } from "../src/application/person-context.js";
+import { RequestPersonContext, SyntheticPersonContext } from "../src/application/person-context.js";
 import { BodyMeasurementSessionService } from "../src/body-measurement-sessions/body-measurement-session.service.js";
 import { CurrentRecoveryContextService } from "../src/coaching/current-recovery-context.service.js";
 import { CoachingService } from "../src/coaching/coaching.service.js";
@@ -18,6 +19,9 @@ import { DailyContextNoteService } from "../src/daily-context-notes/daily-contex
 import { DailyProjectionService } from "../src/daily-projections/daily-projection.service.js";
 import { createDatabase, type DatabaseContext } from "../src/database/context.js";
 import { runMigrations } from "../src/database/migrate.js";
+import { ConnectionCredentialCipher } from "../src/integrations/credential-cipher.js";
+import { GarminPersonalService } from "../src/integrations/garmin-personal.service.js";
+import { GarminPersonalProvider } from "../src/integrations/garmin-personal/provider.js";
 import {
   McpAuthorizer, MCP_COACHING_RULES_WRITE_SCOPE, MCP_DAILY_CONTEXT_NOTE_WRITE_SCOPE,
   MCP_PHYSICAL_GOAL_WRITE_SCOPE, MCP_READ_SCOPE, MCP_RECOVERY_WRITE_SCOPE, MCP_WORKOUT_WRITE_SCOPE, type McpAuthorizationBoundary
@@ -28,6 +32,9 @@ import { PhysicalGoalService } from "../src/physical-goals/physical-goal.service
 import { shiftLocalDate } from "../src/progress-overview/progress-data-coverage.policy.js";
 import { RecoveryService } from "../src/recovery/recovery.service.js";
 import { ConnectedProviderRepository } from "../src/storage/connected-provider-repository.js";
+import { IntegrationRepository } from "../src/storage/integration-repository.js";
+import { NutritionRepository } from "../src/storage/nutrition-repository.js";
+import { RecoveryRepository } from "../src/storage/recovery-repository.js";
 import { TrainingRepository } from "../src/storage/training-repository.js";
 import { TrainingService } from "../src/training/training.service.js";
 import { WeightMeasurementService } from "../src/weight-measurements/weight-measurement.service.js";
@@ -575,6 +582,98 @@ it("keeps observed Garmin minutes separate from overlapping and unclassified epi
   const revoked = (await call()).structuredContent;
   expect(revoked.recentGarminActivities.every((activity: { fitSports: string[] }) => activity.fitSports.length === 0)).toBe(true);
   expect(revoked.evidenceChecksum).not.toBe(result.evidenceChecksum);
+});
+
+it("imports historical Garmin updates on a scheduled pass and rereads both MCP balance totals", async () => {
+  const anchor = new Date().toISOString().slice(0, 10);
+  const date = shiftLocalDate(anchor, -3);
+  const stableDate = shiftLocalDate(anchor, -4);
+  const after = `${date}T21:00:00Z`;
+  const localBoundary = `${shiftLocalDate(date, 1)}T00:00:00.000`;
+  const partialCutoff = `${date}T16:30:00Z`;
+  const accessToken = `header.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.signature`;
+  let summary: { calories?: { burnedTotal: number; burnedResting: number; burnedActive: number };
+    wellnessChronology: { endTimestampGmt: string; endTimestampLocal?: string }; movement: { steps: { distanceInMeters: number } } } = {
+    calories: { burnedTotal: 1700, burnedResting: 1500, burnedActive: 200 },
+    wellnessChronology: { endTimestampGmt: partialCutoff, endTimestampLocal: `${date}T19:30:00` }, movement: { steps: { distanceInMeters: 500 } } };
+  let profileTimezone = "UTC";
+  const provider = new GarminPersonalProvider({ fetch: vi.fn(async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/token")) return new Response(accessToken);
+    if (url.pathname.endsWith("/settings")) return Response.json({ timeZone: profileTimezone });
+    if (url.pathname.endsWith("/dailysummaries")) return Response.json({ data: [
+      { calendarDate: date, userProfilePk: 193, ...summary },
+      { calendarDate: stableDate, userProfilePk: 193, calories: { burnedTotal: 1800, burnedResting: 1800, burnedActive: 0 },
+        wellnessChronology: { endTimestampGmt: `${shiftLocalDate(stableDate, 1)}T00:00:00Z`,
+          endTimestampLocal: `${shiftLocalDate(stableDate, 1)}T00:00:00` } }
+    ].filter(row => row.calendarDate >= url.searchParams.get("startDate")! && row.calendarDate <= url.searchParams.get("endDate")!) });
+    if (url.pathname.endsWith("/activities")) return Response.json([]);
+    return new Response(null, { status: 204 });
+  }) as typeof fetch });
+  const store = new IntegrationRepository<GarminPersonalConnection>(database, "garmin_personal");
+  const fitness = new ConnectedProviderRepository(database);
+  const cipher = new ConnectionCredentialCipher("synthetic", new Map([["synthetic", Buffer.alloc(32, 193)]]));
+  const worker = new GarminPersonalService(new SyntheticPersonContext(otherPersonId), new RecoveryRepository(database),
+    new TrainingRepository(database), { store, provider, cipher }, null, fitness);
+  await worker.connect({ apiKey: "synthetic-garmin-personal-key", consent: true });
+  const meals = new NutritionRepository(database);
+  for (const [mealDate, caloriesKcal] of [[date, 1900], [stableDate, 2000]] as const) {
+    await meals.createMeal(otherPersonId, { occurredAt: `${mealDate}T12:00:00Z`, timezone: "UTC", kind: "lunch",
+      sourceReference: { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null },
+      dedupeKey: `energy-test:${mealDate}`, items: [{ foodVersionId: null, label: "Synthetic meal", amountKind: "quantified",
+        quantity: 1, unit: "serving", amountDescription: null, estimateMethod: null, amountConfidence: null,
+        nutrients: { caloriesKcal, proteinG: null, fatG: null, carbsG: null, fiberG: null, alcoholG: null, carbsBasis: null } }] });
+  }
+  const scheduledPass = async () => {
+    const previousSuccess = (await worker.status()).lastSuccessfulSyncAt;
+    // Advance only this isolated connection to its next scheduled deadline; do not request a manual sync.
+    await database.pool.query(`update integration_connections set next_attempt_at = case when person_id=$1
+      then clock_timestamp()-interval '1 minute' else clock_timestamp()+interval '1 day' end`, [otherPersonId]);
+    expect(await worker.processNext("energy-test-worker", 60_000)).toBe(true);
+    const status = await worker.status();
+    expect(status.failureCode).toBeNull();
+    expect(status.lastSuccessfulSyncAt).not.toBe(previousSuccess);
+  };
+  const query = { localDate: anchor, timezone: "UTC" };
+  const report = async (sessionToken = otherToken) => {
+    const response = await call("get_recent_energy_balance", query, sessionToken);
+    expect(response.isError, response.content?.[0]?.text).not.toBe(true);
+    return response.structuredContent;
+  };
+  await scheduledPass();
+  const initial = await report();
+  expect(initial).toMatchObject({ accumulatedBalanceKcal: 400, balanceDayCount: 2,
+    balanceCoverage: { provisionalDayCount: 1, confirmedDayCount: 1, unavailableDayCount: 5, confirmedAccumulatedBalanceKcal: 200 } });
+  expect(initial.days[4]).toMatchObject({ localDate: date, garminTotalExpenditureKcal: 1700,
+    balanceKcal: 200, balanceStatus: "provisional", garminExpenditure: { status: "provisional", dayBoundaryReached: false,
+      observedThrough: new Date(partialCutoff).toISOString(), updatedAt: expect.any(String) } });
+  const [before] = await fitness.readFitnessDays(otherPersonId, date, date);
+
+  summary = { ...summary, calories: { burnedTotal: 2200, burnedResting: 1900, burnedActive: 300 },
+    wellnessChronology: { endTimestampGmt: after, endTimestampLocal: `${localBoundary}+03:00` } };
+  await scheduledPass();
+  const correctedReport = await report(otherFreshToken);
+  expect(correctedReport).toMatchObject({ accumulatedBalanceKcal: -100, balanceDayCount: 2,
+    balanceCoverage: { provisionalDayCount: 0, confirmedDayCount: 2, unavailableDayCount: 5, confirmedAccumulatedBalanceKcal: -100 } });
+  expect(correctedReport.days[4]).toMatchObject({ localDate: date, garminTotalExpenditureKcal: 2200, balanceKcal: -300,
+    balanceStatus: "complete_by_available_evidence", garminExpenditure: { dayBoundaryReached: true, observedThroughLocal: localBoundary,
+      observedThrough: new Date(after).toISOString(), updatedAt: expect.any(String) } });
+  expect(correctedReport.days[3].garminExpenditure.activeKcal).toBe(0);
+  const [updated] = await fitness.readFitnessDays(otherPersonId, date, date);
+  expect(updated).toMatchObject({ version: before!.version + 1, supersedesId: before!.id });
+  expect(updated!.energyEvidence!.updatedAt).not.toBe(before!.energyEvidence!.updatedAt);
+  expect((await report(token)).days[4]).toMatchObject({ balanceKcal: null, garminTotalExpenditureKcal: null,
+    garminExpenditure: { status: "unavailable", updatedAt: null } });
+
+  await scheduledPass();
+  expect((await fitness.readFitnessDays(otherPersonId, date, date))[0]!.id).toBe(updated!.id);
+  profileTimezone = "Asia/Tokyo";
+  summary = { wellnessChronology: summary.wellnessChronology, movement: { steps: { distanceInMeters: 725 } } };
+  await scheduledPass();
+  const [movementOnly] = await fitness.readFitnessDays(otherPersonId, date, date);
+  expect(movementOnly).toMatchObject({ version: updated!.version + 1, energyEvidence: updated!.energyEvidence,
+    values: { totalExpenditureKcal: 2200, movementDistanceMeters: 725 } });
+  expect(await report()).toEqual(correctedReport);
 });
 
 async function occupyPool(): Promise<PoolClient[]> {
