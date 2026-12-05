@@ -1,7 +1,7 @@
 # TASK-0192. Кардио Garmin, недавнее восстановление и продолжение A/B
 
 Оператор утвердил
-[ADR](../../../docs/adr/20261205-expose-aerobic-evidence-and-recent-subjective-recovery.md)
+[ADR](../../../../docs/adr/20261205-expose-aerobic-evidence-and-recent-subjective-recovery.md)
 и план 5 декабря 2026 года в чате Codex.
 
 ## Работы
@@ -41,4 +41,15 @@
 Реализация принята локально. Полный набор из 981 теста, включая целевые
 MCP/PostgreSQL-сценарии, прошёл вместе с lint, typecheck, сборкой и проверкой
 документации. Независимый Quality и Architecture Review подтверждены.
-Готовность и smoke на staging относятся к последующей согласованной доставке.
+
+[PR №8](https://github.com/Talla2XLC/shape-of-you/pull/8) после зелёного CI
+слит в `main` коммитом `346442ac39fac5a399904a192c7cef032e9325b5`.
+[Полная публикация](https://github.com/Talla2XLC/shape-of-you/actions/runs/47499252218)
+завершилась со второй попытки после повтора прерванной сборки API.
+[Промоция staging](https://github.com/Talla2XLC/shape-of-you/actions/runs/47500401675)
+прошла проверку миграций API и Identity, готовность и smoke. Задача не
+добавила миграционных файлов.
+
+Авторизованное чтение MCP подтвердило семь локальных дат, доступность
+эпизодов Garmin с FIT, разделение сегодняшних и исторических Recovery
+фактов и доступность текущей Training-проекции. Профиль проверен чтением.
