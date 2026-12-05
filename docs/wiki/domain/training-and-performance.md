@@ -152,12 +152,18 @@ longitudinal recommendation quality.
   reordering become the anchor. Local date precedes instant when ordering
   mixed date-only and timed events. Same-program earlier versions contribute
   to frequency but anchor A/B only with compatible cadence and exercise
-  identities. Linked summaries and sessions count once. Unclassified
-  substantial strength inside the window produces one bounded question,
-  independent of display history limits. External strength advances only
+  identities. Linked summaries and sessions count once. An unresolved
+  activity that could affect the sequence produces one bounded, neutral
+  question. Known non-strength FIT sports can rule out this question even
+  when the provider records no distance. External strength advances only
   cadence, never exercise, set, load, personal-record, or progression evidence.
   Legacy v1-v4 snapshots retain their original calendar-week meaning. See the
   [rolling guidance ADR](../../adr/20261004-use-rolling-training-frequency-as-coach-guidance.md).
+- The daily context exposes current Garmin episodes over seven local dates.
+  The FIT sport comes from the current detail version for the active training
+  consent. It describes the activity modality. Current links and potential
+  timing overlaps are reported as evidence for interpreting the episode.
+  See the [dated recovery and activity ADR](../../adr/20261205-expose-aerobic-evidence-and-recent-subjective-recovery.md).
 - A confirmed replacement may preserve an A/B cycle by starting its cadence
   at the agreed next position. The recorded sessions retain their owning
   program versions. Once the new program has a compatible completed workout,

@@ -514,6 +514,10 @@ The response includes the report date's current `contextNotes` alongside typed
 Recovery observations. Coach considers the text as subjective evidence and
 uses only the current version after a correction. For example, a note may
 identify which muscles are sore even when the Recovery signal is `sore`.
+`historicalRecovery` carries current versions of notes and subjective observations
+from the previous two Person-local dates, including their original dates.
+Coach uses these as historical context. `wellbeingSignals` still refers to the
+report date. See the [dated recovery and activity ADR](../../adr/20261205-expose-aerobic-evidence-and-recent-subjective-recovery.md).
 
 `get_coaching_settings` reads the current profile and its shared revision.
 `change_coaching_settings` atomically adds, replaces or removes typed Coaching
@@ -546,7 +550,11 @@ remain visible separately. `NextTrainingStep.recentProgress` describes the
 active program, so its counts can differ after a program change. See the
 [daily training context ADR](../../adr/20261204-distinguish-training-load-program-progress-and-recovery-notes.md).
 Moderate minutes come from unambiguous Garmin daily
-summaries and are never added to workout durations. Unknown minutes stay null.
+summaries. Unknown minutes stay null. Report the count of dates with observed
+minutes when summarizing the week. `recentGarminActivities` provides separate
+episodes, including FIT sports where available, linked sessions and potential
+overlaps. Use a user report or a dated note referring to the episode to identify
+warmup or standalone intent. FIT sports identify the motion recorded by Garmin.
 Garmin exercise load is available when every deduplicated Garmin activity on
 the date reports it. Comparable relative load can also be available with its
 basis version. Coach uses reported effort, completed strength work and cardio

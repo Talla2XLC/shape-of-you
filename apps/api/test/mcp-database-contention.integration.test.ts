@@ -27,6 +27,8 @@ import { NutritionService } from "../src/nutrition/nutrition.service.js";
 import { PhysicalGoalService } from "../src/physical-goals/physical-goal.service.js";
 import { shiftLocalDate } from "../src/progress-overview/progress-data-coverage.policy.js";
 import { RecoveryService } from "../src/recovery/recovery.service.js";
+import { ConnectedProviderRepository } from "../src/storage/connected-provider-repository.js";
+import { TrainingRepository } from "../src/storage/training-repository.js";
 import { TrainingService } from "../src/training/training.service.js";
 import { WeightMeasurementService } from "../src/weight-measurements/weight-measurement.service.js";
 import { trackPoolShutdown } from "./support/pool-shutdown.js";
@@ -415,6 +417,17 @@ it("keeps historical strength in daily totals after a confirmed program start at
     state: "training_options", recentProgress: { strengthCompleted: 1 },
     strength: { workoutPosition: 1, reason: "sequence_continues" }
   });
+  const updated = (await call(save, { ...replacement, newProgramId: undefined, expectedActiveProgramId: second.program.id,
+    expectedActiveVersionId: second.program.activeVersionId, expectedLockVersion: second.program.lockVersion,
+    note: "Compatible change after recorded B" })).structuredContent.program;
+  expect(updated.activeVersionId).not.toBe(second.program.activeVersionId);
+  expect((await call("get_training_context_v2", { localDate: shiftLocalDate(localDate, 1) })).structuredContent.nextStep)
+    .toMatchObject({ state: "training_options", strength: { workoutPosition: 1, reason: "sequence_continues" } });
+  const successor = (await call(save, { ...replacement, newProgramId: randomUUID(), expectedActiveProgramId: updated.id,
+    expectedActiveVersionId: updated.activeVersionId, expectedLockVersion: updated.lockVersion, cadence })).structuredContent.program;
+  expect((await call("get_training_context_v2", { localDate: shiftLocalDate(localDate, 1) })).structuredContent.nextStep)
+    .toMatchObject({ state: "training_options", recentProgress: { strengthCompleted: 0 },
+      strength: { programVersionId: successor.activeVersionId, workoutPosition: 1, reason: "sequence_start" } });
 });
 
 it("projects current same-date context notes alongside the soreness signal through authorized MCP", async () => {
@@ -447,6 +460,121 @@ it("projects current same-date context notes alongside the soreness signal throu
   expect(http.statusCode, http.body).toBe(200);
   expect(http.json()).toMatchObject({ contextNotes: current.contextNotes, recentTrainingActivity: current.recentTrainingActivity });
   expect((await call("get_daily_decision_context", {}, otherFreshToken)).structuredContent.contextNotes).toEqual([]);
+});
+
+it("keeps prior recovery evidence dated when midnight passes in the Person timezone", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-03-29T21:59:00Z"));
+    const localDate = "2026-03-29";
+    const timezone = "Europe/Belgrade";
+    const sourceReference = { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null };
+    const note = { localDate, timezone, sourceReference, contextKind: "general", text: "Synthetic calf soreness after the run.",
+      dedupeKey: "midnight:note" };
+    const saved = (await call("record_daily_context_note", note)).structuredContent;
+    const oldestIncluded = (await call("record_daily_context_note", { ...note, localDate: "2026-03-28",
+      dedupeKey: "midnight:two-days" })).structuredContent;
+    await call("record_daily_context_note", { ...note, localDate: "2026-03-27", dedupeKey: "midnight:outside" });
+    const observed = (await call("record_recovery_observation", {
+      localDate, timezone, kind: "subjective", temporalPrecision: "instant", observedFrom: "2026-03-29T20:00:00Z",
+      observedUntil: "2026-03-29T20:00:00Z", quality: "reliable", sourceReference, detail: { type: "subjective", signal: "sore" },
+      dedupeKey: "midnight:subjective"
+    })).structuredContent;
+    expect((await call()).structuredContent).toMatchObject({ localDate,
+      contextNotes: [{ id: saved.id }], facts: { wellbeingSignals: [{ signal: "sore" }] } });
+
+    vi.setSystemTime(new Date("2026-03-29T22:01:00Z"));
+    const beforeCorrection = (await call("get_daily_decision_context", {}, freshToken)).structuredContent;
+    expect(beforeCorrection).toMatchObject({ localDate: "2026-03-30", contextNotes: [], facts: { wellbeingSignals: [] },
+      historicalRecovery: { observations: [{ id: observed.id, localDate, observedFrom: "2026-03-29T20:00:00.000Z",
+        detail: { type: "subjective", signal: "sore" } }] } });
+    expect(beforeCorrection.historicalRecovery.contextNotes.map((item: { id: string }) => item.id))
+      .toEqual([oldestIncluded.id, saved.id]);
+    const correctedText = "Synthetic correction: soreness was limited to the left calf.";
+    const corrected = (await call("correct_daily_context_note", { ...note, id: saved.id, text: correctedText,
+      reason: "Corrected symptoms", dedupeKey: "midnight:correction" })).structuredContent;
+    const next = (await call()).structuredContent;
+    expect(next.historicalRecovery.contextNotes).toEqual([
+      { id: oldestIncluded.id, localDate: "2026-03-28", contextKind: "general", text: note.text },
+      { id: corrected.id, localDate, contextKind: "general", text: correctedText }
+    ]);
+    expect(next.evidenceChecksum).not.toBe(beforeCorrection.evidenceChecksum);
+    expect((await call("get_daily_decision_context", {}, otherFreshToken)).structuredContent.historicalRecovery)
+      .toEqual({ contextNotes: [], observations: [] });
+    const http = await getFastifyInstance(app).inject({ method: "GET", url: "/v1/daily-assessment/context" });
+    expect(http.json().historicalRecovery).toEqual(next.historicalRecovery);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps observed Garmin minutes separate from overlapping and unclassified episodes", async () => {
+  const { localDate, timezone } = (await call()).structuredContent;
+  const date = shiftLocalDate(localDate, -1);
+  const start = shiftLocalDate(localDate, -6);
+  const excluded = shiftLocalDate(localDate, -7);
+  const providerId = randomUUID(), recoveryConnectionId = randomUUID(), consentId = randomUUID(), connectionId = randomUUID();
+  await database.pool.query("insert into recovery_providers (id, key, name) values ($1,$2,'Garmin evidence test')", [providerId, providerId]);
+  await database.pool.query("insert into recovery_connections (id, person_id, provider_id, dedupe_key) values ($1,$2,$3,$4)", [recoveryConnectionId, personId, providerId, providerId]);
+  await database.pool.query("insert into recovery_consents (id, person_id, connection_id, purpose, retention_mode, integration_import_scopes) values ($1,$2,$3,'training','indefinite',ARRAY['training'])", [consentId, personId, recoveryConnectionId]);
+  await database.pool.query("insert into integration_connections (id, person_id, recovery_connection_id, consent_id, provider_key) values ($1,$2,$3,$4,'garmin_personal')", [connectionId, personId, recoveryConnectionId, consentId]);
+  const fitness = new ConnectedProviderRepository(database);
+  const connection = { id: connectionId, personId, consentId, providerKey: "garmin_personal" };
+  for (const [summaryDate, moderateMinutes] of [[start, 0], [date, 42], [excluded, 90]] as const) {
+    expect(await fitness.importFitnessDay(connection, { identity: summaryDate, localDate: summaryDate, timezone,
+      fitness: { energyMovement: { moderateMinutes, vigorousMinutes: null, restingExpenditureKcal: null,
+        activeExpenditureKcal: null, totalExpenditureKcal: null, movementDistanceMeters: null, floorsUp: null, floorsDown: null } } }))
+      .toBe("created");
+  }
+  const training = new TrainingRepository(database);
+  const seed = async (factDate: string, hour: string, name: string, durationSeconds: number, sport: string | null) => {
+    const input = { personId, connectionId, consentId, providerIdentity: randomUUID(), normalizedChecksum: "a".repeat(64),
+      occurredAt: `${factDate}T${hour}:00Z`, localDate: factDate, timezone, name, durationSeconds, distanceMeters: null,
+      trainingLoad: null, trainingLoadBasis: null, trainingLoadBasisVersion: null, averageHeartRate: null,
+      maximumHeartRate: null, deviceName: null, sourceProvider: "garmin_personal", garminAttributed: true };
+    expect(await training.importExternalActivity(input)).toBe("created");
+    if (sport !== null) expect(await training.importExternalActivityDetails({ ...input, fileChecksum: "c".repeat(64),
+      normalizationVersion: "standard-fit-details-v1", payload: { sessions: [{ startTimestamp: input.occurredAt,
+        elapsedSeconds: durationSeconds, timerSeconds: durationSeconds, sport, records: [], laps: [], timerEvents: [] }] } })).toBe(true);
+    return input;
+  };
+  const run = await seed(date, "08:00", "Standalone Run", 1800, "running");
+  expect(await training.importExternalActivity({ ...run, name: "Corrected Standalone Run", normalizedChecksum: "b".repeat(64) })).toBe("corrected");
+  await seed(date, "10:00", "Treadmill", 600, "running");
+  await seed(date, "10:05", "Recorded Strength", 1800, "training");
+  await seed(date, "12:30", "Other Activity", 1800, "swimming");
+  await seed(date, "14:30", "Unknown Activity", 300, null);
+  await seed(excluded, "14:30", "Outside", 300, null);
+  const strength = (await training.listExternalActivitiesForLocalDate(personId, date)).find(activity => activity.name === "Recorded Strength")!;
+  const manual = await call("record_workout_session_v2", { localDate: date, timezone, occurredAt: strength.occurredAt,
+    completionState: "completed", programVersionId: null, programWorkoutPosition: null, workoutName: "Manual strength",
+    externalActivityId: strength.id, venueLabel: null, feeling: null, note: null, exercises: [], confidence: 1,
+    dedupeKey: "garmin-minute-test:strength", sourceReference: { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null } });
+  expect(manual.structuredContent.externalActivityId).toBe(strength.id);
+  const noteText = "The 10:00 UTC treadmill was a warmup for strength. The 08:00 UTC run was standalone.";
+  const roleNote = (await call("record_daily_context_note", { localDate: date, timezone, contextKind: "general", text: noteText,
+    dedupeKey: "garmin-minute-test:roles", sourceReference: { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt: null } })).structuredContent;
+
+  const result = (await call()).structuredContent;
+  expect(result.recentActivityEvidence).toHaveLength(7);
+  expect(result.recentActivityEvidence.map((item: { moderateMinutes: number | null }) => item.moderateMinutes))
+    .toEqual([0, null, null, null, null, 42, null]);
+  expect(result.recentGarminActivities).toHaveLength(5);
+  expect(result.recentGarminActivities).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "Corrected Standalone Run", durationSeconds: 1800, fitSports: ["running"], sessionEvidence: "unlinked" }),
+    expect.objectContaining({ name: "Treadmill", durationSeconds: 600, fitSports: ["running"], sessionEvidence: "possible_overlap" }),
+    expect.objectContaining({ id: strength.id, fitSports: ["training"], sessionEvidence: "linked_session" }),
+    expect.objectContaining({ name: "Other Activity", fitSports: ["swimming"] }),
+    expect.objectContaining({ name: "Unknown Activity", fitSports: [] })
+  ]));
+  expect(result.historicalRecovery.contextNotes).toContainEqual({ id: roleNote.id, localDate: date, contextKind: "general", text: noteText });
+  const step = (await call("get_training_context_v2", { localDate })).structuredContent.nextStep;
+  expect(step.state).not.toBe("needs_classification");
+  expect((await call("get_daily_decision_context", {}, otherFreshToken)).structuredContent.recentGarminActivities).toEqual([]);
+  await database.pool.query("update recovery_consents set status='revoked', revoked_at=now(), revocation_reason='test' where id=$1", [consentId]);
+  const revoked = (await call()).structuredContent;
+  expect(revoked.recentGarminActivities.every((activity: { fitSports: string[] }) => activity.fitSports.length === 0)).toBe(true);
+  expect(revoked.evidenceChecksum).not.toBe(result.evidenceChecksum);
 });
 
 async function occupyPool(): Promise<PoolClient[]> {

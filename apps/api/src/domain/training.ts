@@ -1,6 +1,7 @@
 import type {
   CreateTrainingProgram,
   CreateTrainingProgramVersion,
+  DailyGarminActivity,
   DailyRecentTrainingActivity,
   ExternalActivitySummary,
   NextTrainingStep,
@@ -212,6 +213,42 @@ export function countUncoveredExternalActivities(
   return activities.filter((activity) => !linked.has(activity.id)).length;
 }
 
+/** Projects current Garmin episodes, flagging shared evidence without counting activity durations. */
+export function projectRecentGarminActivities(
+  sessions: readonly Pick<WorkoutSession, "completionState" | "externalActivityId" | "localDate" | "occurredAt">[],
+  activities: readonly (Pick<DailyGarminActivity, "id" | "name" | "localDate" | "occurredAt" | "durationSeconds"> & {
+    readonly sourceProvider: string;
+    readonly garminAttributed: boolean;
+    readonly sessionCovered: boolean;
+    readonly fitSports?: readonly string[];
+  })[]
+): readonly DailyGarminActivity[] {
+  const completed = sessions.filter(session => session.completionState === "completed");
+  const linked = new Set(sessions.map(session => session.externalActivityId));
+  const garmin = activities.filter(activity => activity.garminAttributed || activity.sourceProvider === "garmin_personal");
+  const timings = garmin.map(activity => {
+    const start = Date.parse(activity.occurredAt);
+    return { activity, start, end: start + activity.durationSeconds * 1000 };
+  });
+  return timings.map(({ activity, start, end }) => {
+    const { id, name, localDate, occurredAt, durationSeconds, fitSports = [] } = activity;
+    const sessionOverlap = completed.some(session => {
+      if (session.externalActivityId !== null || session.localDate !== localDate || session.occurredAt === null) return false;
+      const sessionStart = Date.parse(session.occurredAt);
+      return sessionStart >= start && sessionStart < end;
+    });
+    const activityOverlap = timings.some(other => other.activity.id !== id && start < other.end && other.start < end);
+    return {
+      id, name, localDate, occurredAt, durationSeconds, fitSports,
+      sessionEvidence: activity.sessionCovered || linked.has(id) ? "linked_session" :
+        sessionOverlap || activityOverlap ? "possible_overlap" : "unlinked"
+    };
+  });
+}
+
+// FIT sports that cannot establish a strength workout. Generic and mixed sports keep legacy behavior.
+const knownNonStrengthFitSports = new Set(["running", "cycling", "walking", "swimming", "rowing", "hiking", "paddling", "elliptical"]);
+
 /** Counts confirmed Person-wide strength episodes, keeping ambiguous connected occurrences visible. */
 export function summarizeRecentTrainingActivity(
   from: string,
@@ -261,6 +298,7 @@ export function evaluateNextTrainingStep(input: {
   readonly sessions: readonly WorkoutSession[];
   readonly externalActivities: readonly (ExternalActivitySummary & {
     readonly sessionCovered?: boolean;
+    readonly fitSports?: readonly string[];
   })[];
   readonly priorVersions?: readonly {
     readonly programId: string;
@@ -385,6 +423,7 @@ export function evaluateNextTrainingStep(input: {
     .filter((activity) =>
       !activity.sessionCovered && !directlyLinkedActivityIds.has(activity.id) &&
       activity.distanceMeters === null && activity.classification == null &&
+      !(activity.fitSports?.length && activity.fitSports.every(sport => knownNonStrengthFitSports.has(sport))) &&
       activity.localDate >= weekStart && activity.localDate <= localDate &&
       activity.durationSeconds >= 1200
     )
@@ -397,7 +436,7 @@ export function evaluateNextTrainingStep(input: {
       workoutPosition: workout.position,
       workoutName: workout.name
     }));
-    const named = `Силовая ${unclassified.localDate} — ${options
+    const named = `Активность ${unclassified.localDate} — это силовая ${options
       .map((option) => `${option.workoutPosition} — ${option.workoutName}`)
       .join(", ")} или не по этой программе?`;
     return {
@@ -408,7 +447,7 @@ export function evaluateNextTrainingStep(input: {
       options,
       question: named.length <= 256
         ? named
-        : `Силовая ${unclassified.localDate} — какая тренировка активной программы, или не по ней?`
+        : `Активность ${unclassified.localDate} — какая тренировка активной программы или другое занятие?`
     };
   }
 
