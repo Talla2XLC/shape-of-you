@@ -72,14 +72,14 @@ describe("connected provider public reads", () => {
         expect(energy.statusCode, energy.body).toBe(200);
         if (owner === other) {
           expect(energy.json().days.at(-1)).toMatchObject({
-            intakeKcal: null, garminTotalExpenditureKcal: null, balanceKcal: null
+            intakeKcal: null, garminTotalExpenditureKcal: null, balanceKcal: null, balanceStatus: "unavailable"
           });
           expect(fitness.json()).toEqual({ items: [] });
           expect(nutrition.json()).toEqual({ item: null });
           expect(body.json()).toEqual({ items: [] });
         } else {
           expect(energy.json().days.at(-1)).toMatchObject({
-            intakeKcal: 800, garminTotalExpenditureKcal: 2000, balanceKcal: -1200
+            intakeKcal: 800, garminTotalExpenditureKcal: 2000, balanceKcal: -1200, balanceStatus: "provisional"
           });
           const partial = await http.inject({ method: "GET", url: energyUri + "&incompleteIntakeDates=" + localDate });
           expect(partial.statusCode, partial.body).toBe(200);
@@ -97,6 +97,16 @@ describe("connected provider public reads", () => {
           expect(projection.json().snapshot.nutrition).toMatchObject({ totals: { mealCount: 1, caloriesKcal: 800, fiberG: 6, alcoholG: 0, carbsBasis: "available" }, connectedDay: { values: { consumedCaloriesKcal: 700 } } });
           expect(projection.json().snapshot.training.connectedDailyFitness).toHaveLength(1);
           expect(projection.json().snapshot.physical.bodyCompositionObservations).toHaveLength(1);
+          expect(await repo.importFitnessDay(connection, { ...day, fitness: {
+            energyMovement: { ...day.fitness.energyMovement, totalExpenditureKcal: 2100, restingExpenditureKcal: 1700 },
+            energyObservedThrough: "2026-11-21T23:00:00.000Z", energyObservedThroughLocal: "2026-11-22T00:00:00.000"
+          } })).toBe("corrected");
+          const revised = await http.inject({ method: "GET", url: energyUri });
+          expect(revised.statusCode, revised.body).toBe(200);
+          expect(revised.json()).toMatchObject({ accumulatedBalanceKcal: -1300, balanceCoverage: {
+            confirmedDayCount: 1, provisionalDayCount: 0, unavailableDayCount: 6, confirmedAccumulatedBalanceKcal: -1300
+          } });
+          expect(revised.json().days.at(-1)).toMatchObject({ balanceKcal: -1300, balanceStatus: "complete_by_available_evidence" });
         }
         const spec = (await http.inject({ method: "GET", url: "/openapi.json" })).json();
         expect(spec.paths).toHaveProperty("/v1/connected-data/fitness");

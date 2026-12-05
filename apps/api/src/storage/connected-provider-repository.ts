@@ -16,7 +16,8 @@ export interface ConnectedProviderConnection {
 export type IntegrationImportScope = "recovery" | "training" | "physical_state" | "nutrition";
 /** Result of an idempotent, last-mile guarded provider publication. */
 export type ConnectedImportOutcome = "created" | "corrected" | "unchanged" | "stopped";
-const fitnessGroups = { energyMovement: ["restingExpenditureKcal", "activeExpenditureKcal", "totalExpenditureKcal", "movementDistanceMeters", "floorsUp", "floorsDown", "moderateMinutes", "vigorousMinutes"], fitnessAge: ["fitnessAgeYears", "achievableFitnessAgeYears", "fitnessAgeAsOf", "fitnessAgeComputedAt"], vo2Max: ["vo2Max", "vo2MaxCycling", "vo2MaxRowing"] } as const;
+const expenditureKeys = ["restingExpenditureKcal", "activeExpenditureKcal", "totalExpenditureKcal"] as const;
+const fitnessGroups = { energyMovement: [...expenditureKeys, "movementDistanceMeters", "floorsUp", "floorsDown", "moderateMinutes", "vigorousMinutes"], fitnessAge: ["fitnessAgeYears", "achievableFitnessAgeYears", "fitnessAgeAsOf", "fitnessAgeComputedAt"], vo2Max: ["vo2Max", "vo2MaxCycling", "vo2MaxRowing"] } as const;
 const nutritionGroups = { intake: ["consumedCaloriesKcal", "proteinGrams", "fatGrams", "carbohydrateGrams"], hydration: ["consumedFluidMl"] } as const;
 const bodyFields = ["bodyFatPercent", "bodyWaterPercent", "muscleMassKg", "boneMassKg", "bmi"] as const;
 const snake = (key: string) => key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
@@ -66,6 +67,8 @@ export class ConnectedProviderRepository {
             if (!await connectedImportAllowed(tx, connection, scope, record.localDate))
                 return "stopped";
             const prior = await this.current(tx, table, connection, record.localDate, false);
+            const movement = table === "connected_daily_fitness" ? record.fitness?.energyMovement : undefined;
+            const suppliedEnergy = movement === null || (movement !== undefined && expenditureKeys.some(key => Object.hasOwn(movement, key)));
             const values: Raw = {};
             for (const key of Object.values(fields).flat())
                 values[key] = prior?.[snake(key)] == null ? null : key.endsWith("At") ? new Date(prior[snake(key)] as string).toISOString() : key.endsWith("AsOf") ? (prior[snake(key)] instanceof Date ? new Date(prior[snake(key)] as string).toISOString().slice(0, 10) : prior[snake(key)]) : Number(prior[snake(key)]);
@@ -75,13 +78,37 @@ export class ConnectedProviderRepository {
                     if (supplied !== null && (typeof supplied !== "object" || supplied === undefined))
                         throw Error("Invalid provider field group");
                     for (const key of keys) {
+                        if (group === "energyMovement" && !suppliedEnergy && expenditureKeys.some(energyKey => energyKey === key))
+                            continue;
                         const value = supplied === null ? null : (supplied as Raw)[key];
                         if (value === undefined)
                             throw Error("Incomplete provider field group");
                         values[key] = value;
                     }
                 }
-            return this.publish(tx, table, connection, record, prior, values);
+            if (table !== "connected_daily_fitness")
+                return this.publish(tx, table, connection, record, prior, values);
+            const previousEnergyTime = databaseInstant(prior?.energy_updated_at);
+            const previousObservedThrough = databaseInstant(prior?.energy_observed_through);
+            const previousLocalCutoff = (prior?.energy_observed_through_local as string | null | undefined) ?? null;
+            const observedThrough = suppliedEnergy ? record.fitness?.energyObservedThrough ?? null : previousObservedThrough;
+            const observedInstant = observedThrough === null ? null : new Date(observedThrough).toISOString();
+            const observedLocal = suppliedEnergy ? record.fitness?.energyObservedThroughLocal ?? null : previousLocalCutoff;
+            const energyChanged = suppliedEnergy && (
+                expenditureKeys.some(key => {
+                    const value = values[key];
+                    const previous = prior?.[snake(key)] ?? null;
+                    return value === null ? previous !== null : typeof value === "number" && (previous === null || Number(value.toFixed(3)) !== Number(previous));
+                }) || (expenditureKeys.some(key => values[key] !== null) && (
+                    previousEnergyTime === null || observedInstant !== previousObservedThrough || observedLocal !== previousLocalCutoff
+                ))
+            );
+            if (!energyChanged && previousEnergyTime === null)
+                return this.publish(tx, table, connection, record, prior, values);
+            return this.publish(tx, table, connection, record, prior, values, {
+                energy_observed_through: energyChanged ? observedInstant : previousObservedThrough,
+                energy_observed_through_local: energyChanged ? observedLocal : previousLocalCutoff
+            }, { energy_updated_at: energyChanged ? sql`clock_timestamp()` : previousEnergyTime });
         });
     }
     private async current(tx: DatabaseTransaction, table: string, connection: ConnectedProviderConnection, identity: string, byIdentity: boolean): Promise<Raw | undefined> {
@@ -92,7 +119,7 @@ export class ConnectedProviderRepository {
         identity: string;
         localDate: string;
         timezone: string;
-    }, prior: Raw | undefined, values: Raw, metadata: Raw = {}): Promise<ConnectedImportOutcome> {
+    }, prior: Raw | undefined, values: Raw, metadata: Raw = {}, unhashedMetadata: Raw = {}): Promise<ConnectedImportOutcome> {
         for (const [key, value] of Object.entries(values))
             if (value !== null && !key.endsWith("At") && !key.endsWith("AsOf") && (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > (measurementMaxima[key] ?? 1000000)))
                 throw Error("Invalid connected provider measurement");
@@ -106,7 +133,7 @@ export class ConnectedProviderRepository {
         const hash = checksum({ localDate: record.localDate, timezone: record.timezone, values: canonical, metadata });
         if (prior?.normalized_checksum === hash)
             return "unchanged";
-        const row: Raw = { person_id: connection.personId, connection_id: connection.id, consent_id: connection.consentId, provider: connection.providerKey, source_identity: record.identity, local_date: record.localDate, timezone: record.timezone, normalized_checksum: hash, version: Number(prior?.version ?? 0) + 1, supersedes_id: prior?.id ?? null, withdrawn, ...metadata, ...Object.fromEntries(Object.entries(canonical).map(([k, v]) => [snake(k), v])) };
+        const row: Raw = { person_id: connection.personId, connection_id: connection.id, consent_id: connection.consentId, provider: connection.providerKey, source_identity: record.identity, local_date: record.localDate, timezone: record.timezone, normalized_checksum: hash, version: Number(prior?.version ?? 0) + 1, supersedes_id: prior?.id ?? null, withdrawn, ...metadata, ...unhashedMetadata, ...Object.fromEntries(Object.entries(canonical).map(([k, v]) => [snake(k), v])) };
         await tx.execute(sql `insert into ${sql.identifier(table)} (${sql.join(Object.keys(row).map(sql.identifier), sql `,`)}) values (${sql.join(Object.values(row).map(v => sql `${v}`), sql `,`)})`);
         return prior ? "corrected" : "created";
     }
@@ -175,6 +202,11 @@ export class ConnectedProviderRepository {
                 const value = row[snake(key)];
                 return [key, value === null ? null : key.endsWith("At") ? new Date(value as string).toISOString() : key.endsWith("AsOf") ? value : Number(value)];
             }));
+            const energyUpdatedAt = databaseInstant(row.energy_updated_at);
+            if (table === "connected_daily_fitness" && energyUpdatedAt !== null) {
+                item.energyEvidence = { observedThrough: databaseInstant(row.energy_observed_through),
+                    observedThroughLocal: row.energy_observed_through_local ?? null, updatedAt: energyUpdatedAt };
+            }
             if (table === "body_composition_observations") {
                 item.measuredAt = (row.measured_at as Date | null)?.toISOString() ?? null;
                 item.temporalPrecision = row.measured_at ? "instant" : "local_date";
@@ -183,4 +215,9 @@ export class ConnectedProviderRepository {
             return item;
         });
     }
+}
+
+function databaseInstant(value: unknown): string | null {
+    if (value instanceof Date) return value.toISOString();
+    return typeof value === "string" ? new Date(value).toISOString() : null;
 }

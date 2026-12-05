@@ -2,6 +2,8 @@ import type { FromSchema } from "json-schema-to-ts";
 const nullableNumber = { anyOf: [{ type: "number", minimum: 0, maximum: 1000000 }, { type: "null" }] } as const;
 const nullableBoundedNumber = (maximum: number) => ({ anyOf: [{ type: "number", minimum: 0, maximum }, { type: "null" }] } as const);
 const nullableInstant = { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] } as const;
+/** Local wall-clock cutoff reported by Garmin, without inferring an IANA timezone. */
+export const GarminLocalEnergyCutoffSchema = { anyOf: [{ type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}$" }, { type: "null" }] } as const;
 const nullableUuid = { anyOf: [{ type: "string", format: "uuid" }, { type: "null" }] } as const;
 /** Canonical typed FitnessDay values; null denotes an unavailable measurement. */
 export const FitnessDayValuesSchema = {
@@ -27,6 +29,8 @@ export const FitnessDayValuesSchema = {
 } as const;
 /** Canonical FitnessDay values, distinct from user-entered facts. */
 export type FitnessDayValues = FromSchema<typeof FitnessDayValuesSchema>;
+/** Values from the same authoritative expenditure group. */
+export type FitnessDayExpenditure = Pick<FitnessDayValues, "restingExpenditureKcal" | "activeExpenditureKcal" | "totalExpenditureKcal">;
 /** Canonical typed NutritionDay values; null denotes an unavailable measurement. */
 export const NutritionDayValuesSchema = {
     type: "object", additionalProperties: false,
@@ -61,7 +65,12 @@ export interface ProviderConnectedDayRecord {
     readonly localDate: string;
     readonly timezone: string;
     readonly fitness?: {
-        readonly energyMovement?: Pick<FitnessDayValues, "restingExpenditureKcal" | "activeExpenditureKcal" | "totalExpenditureKcal" | "movementDistanceMeters" | "floorsUp" | "floorsDown" | "moderateMinutes" | "vigorousMinutes"> | null;
+        /** Omit all expenditure keys when Garmin omits its calories section. */
+        readonly energyMovement?: (Pick<FitnessDayValues, "movementDistanceMeters" | "floorsUp" | "floorsDown" | "moderateMinutes" | "vigorousMinutes"> & Partial<FitnessDayExpenditure>) | null;
+        /** End of observed wellness coverage from the same response as a supplied expenditure group. */
+        readonly energyObservedThrough?: string | null;
+        /** Wall-clock companion to energyObservedThrough from the same Garmin summary. */
+        readonly energyObservedThroughLocal?: string | null;
         readonly fitnessAge?: Pick<FitnessDayValues, "fitnessAgeYears" | "achievableFitnessAgeYears" | "fitnessAgeAsOf" | "fitnessAgeComputedAt"> | null;
         readonly vo2Max?: Pick<FitnessDayValues, "vo2Max" | "vo2MaxCycling" | "vo2MaxRowing"> | null;
     };
@@ -89,7 +98,14 @@ const requiredProvenance = ["id", "personId", "provider", "connectionId", "conse
 /** Training-owned immutable provider daily summary. */
 export const ConnectedDailyFitnessSummarySchema = {
     $id: "ConnectedDailyFitnessSummary", type: "object", additionalProperties: false,
-    required: [...requiredProvenance, "values"], properties: { ...provenance, values: FitnessDayValuesSchema }
+    required: [...requiredProvenance, "values"], properties: {
+        ...provenance,
+        values: FitnessDayValuesSchema,
+        energyEvidence: {
+            type: "object", additionalProperties: false, required: ["observedThrough", "observedThroughLocal", "updatedAt"],
+            properties: { observedThrough: nullableInstant, observedThroughLocal: GarminLocalEnergyCutoffSchema, updatedAt: provenance.createdAt }
+        }
+    }
 } as const;
 /** Training-owned immutable provider daily summary. */
 export type ConnectedDailyFitnessSummary = FromSchema<typeof ConnectedDailyFitnessSummarySchema>;

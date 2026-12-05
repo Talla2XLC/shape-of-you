@@ -1,5 +1,5 @@
 import { NutrientCoverageSchema, PartialNutrientValuesSchema } from "./nutrition.js";
-import { BodyCompositionObservationSchema, ConnectedDailyFitnessSummarySchema, ConnectedNutritionDaySchema } from "./connected-provider-data.js";
+import { BodyCompositionObservationSchema, ConnectedDailyFitnessSummarySchema, ConnectedNutritionDaySchema, GarminLocalEnergyCutoffSchema } from "./connected-provider-data.js";
 import type { FromSchema } from "json-schema-to-ts";
 
 const uuid = { type: "string", format: "uuid" } as const;
@@ -236,6 +236,22 @@ export type RecentEnergyBalanceQuery = FromSchema<typeof RecentEnergyBalanceQuer
 
 const nullableKcal = { type: ["number", "null"] } as const;
 const sevenDayCount = { type: "integer", minimum: 0, maximum: 7 } as const;
+const energyEvidenceStatus = { enum: ["unavailable", "provisional", "complete_by_available_evidence"] } as const;
+const nullableEnergyInstant = { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] } as const;
+const garminExpenditure = {
+  type: "object",
+  additionalProperties: false,
+  required: ["status", "restingKcal", "activeKcal", "observedThrough", "observedThroughLocal", "updatedAt", "dayBoundaryReached"],
+  properties: {
+    status: energyEvidenceStatus,
+    restingKcal: nullableKcal,
+    activeKcal: nullableKcal,
+    observedThrough: nullableEnergyInstant,
+    updatedAt: nullableEnergyInstant,
+    observedThroughLocal: GarminLocalEnergyCutoffSchema,
+    dayBoundaryReached: { type: "boolean" }
+  }
+} as const;
 const energyBalanceDay = {
   type: "object",
   additionalProperties: false,
@@ -245,7 +261,9 @@ const energyBalanceDay = {
     intakeKcal: nullableKcal,
     intakeCoverage: { enum: ["no_meals", "partial", "recorded_meals_only"] },
     garminTotalExpenditureKcal: nullableKcal,
-    balanceKcal: nullableKcal
+    garminExpenditure,
+    balanceKcal: nullableKcal,
+    balanceStatus: energyEvidenceStatus
   }
 } as const;
 
@@ -261,6 +279,17 @@ export const RecentEnergyBalanceSchema = {
     days: { type: "array", items: energyBalanceDay, minItems: 7, maxItems: 7 },
     accumulatedBalanceKcal: nullableKcal,
     balanceDayCount: sevenDayCount,
+    balanceCoverage: {
+      type: "object",
+      additionalProperties: false,
+      required: ["provisionalDayCount", "confirmedDayCount", "unavailableDayCount", "confirmedAccumulatedBalanceKcal"],
+      properties: {
+        provisionalDayCount: sevenDayCount,
+        confirmedDayCount: sevenDayCount,
+        unavailableDayCount: sevenDayCount,
+        confirmedAccumulatedBalanceKcal: nullableKcal
+      }
+    },
     averageWeightKg: { type: ["number", "null"] },
     weightDayCount: sevenDayCount,
     previousAverageWeightKg: { type: ["number", "null"] },

@@ -56,10 +56,23 @@ describe("Garmin typed normalization", () => {
   });
 
   it("uses the primary hydration source once and leaves expenditure separate from intake", () => {
-    const day = connectedDay({ calories: { burnedTotal: 2100, burnedActive: 500 }, hydration: { consumedInFractionalMl: 1250.5 }, movement: { steps: { distanceInMeters: 4000 }, floorsAscended: { value: 7 } } }, date, timezone);
+    const observedThrough = new Date(stamp).toISOString();
+    const day = connectedDay({ calories: { burnedTotal: 2100, burnedActive: 500 }, hydration: { consumedInFractionalMl: 1250.5 }, movement: { steps: { distanceInMeters: 4000 }, floorsAscended: { value: 7 } } }, date, timezone,
+      { observedThrough, observedThroughLocal: `${date}T15:00:00.000` });
     expect(day.nutrition).toEqual({ hydration: { consumedFluidMl: 1250.5 } });
+    expect(day.fitness?.energyObservedThrough).toBe(observedThrough);
     expect(day.fitness?.energyMovement).toMatchObject({ activeExpenditureKcal: 500, totalExpenditureKcal: 2100, restingExpenditureKcal: null, movementDistanceMeters: 4000, floorsUp: 7 });
     expect(day.nutrition).not.toHaveProperty("intake");
+  });
+
+  it("preserves the distinction between an omitted calories section and an explicit zero", () => {
+    const movement = connectedDay({ movement: { steps: { distanceInMeters: 10 } } }, date, timezone,
+      { observedThrough: new Date(stamp).toISOString(), observedThroughLocal: `${date}T15:00:00.000` });
+    expect(movement.fitness?.energyMovement).not.toHaveProperty("totalExpenditureKcal");
+    expect(movement.fitness).not.toHaveProperty("energyObservedThrough");
+    const energy = connectedDay({ calories: { burnedActive: 0, burnedTotal: 0 } }, date, timezone);
+    expect(energy.fitness).toMatchObject({ energyObservedThrough: null,
+      energyMovement: { totalExpenditureKcal: 0, activeExpenditureKcal: 0, restingExpenditureKcal: null } });
   });
 
   it("does not treat empty logs or goals as measured intake zero", () => {

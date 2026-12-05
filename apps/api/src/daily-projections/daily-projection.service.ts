@@ -1,6 +1,7 @@
 import { ConnectedProviderDataService } from "../connected-provider-data/connected-provider-data.service.js";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import type {
+  ConnectedDailyFitnessSummary,
   DailyProjection,
   DailyProjectionQuery,
   DaySnapshot,
@@ -78,13 +79,17 @@ export class DailyProjectionService {
         : items.length === 0 ? "no_meals" : "recorded_meals_only";
       const summaries = fitness.items.filter(item =>
         item.provider === "garmin_personal" && item.localDate === localDate && !item.withdrawn);
-      const garminTotalExpenditureKcal = summaries.length === 1
-        ? summaries[0]!.values.totalExpenditureKcal : null;
+      const summary = summaries.length === 1 ? summaries[0] : undefined;
+      const garminTotalExpenditureKcal = summary?.values.totalExpenditureKcal ?? null;
+      const garminExpenditure = projectGarminExpenditure(summary);
       const balanceKcal = intakeCoverage === "recorded_meals_only" && intakeKcal !== null &&
         garminTotalExpenditureKcal !== null ? round(intakeKcal - garminTotalExpenditureKcal) : null;
-      return { localDate, intakeKcal, intakeCoverage, garminTotalExpenditureKcal, balanceKcal };
+      const balanceStatus = balanceKcal === null ? "unavailable" : garminExpenditure.status;
+      return { localDate, intakeKcal, intakeCoverage, garminTotalExpenditureKcal, garminExpenditure, balanceKcal, balanceStatus };
     });
     const balances = days.flatMap(day => day.balanceKcal === null ? [] : [day.balanceKcal]);
+    const confirmedBalances = days.flatMap(day =>
+      day.balanceStatus === "complete_by_available_evidence" && day.balanceKcal !== null ? [day.balanceKcal] : []);
     const currentWeight = averageWeight(weights.filter(item => item.localDate >= from));
     const previousWeight = averageWeight(weights.filter(item => item.localDate < from));
     return {
@@ -92,6 +97,12 @@ export class DailyProjectionService {
       days,
       accumulatedBalanceKcal: balances.length ? round(balances.reduce((sum, value) => sum + value, 0)) : null,
       balanceDayCount: balances.length,
+      balanceCoverage: {
+        confirmedDayCount: confirmedBalances.length,
+        provisionalDayCount: balances.length - confirmedBalances.length,
+        unavailableDayCount: days.length - balances.length,
+        confirmedAccumulatedBalanceKcal: confirmedBalances.length ? round(confirmedBalances.reduce((sum, value) => sum + value, 0)) : null
+      },
       averageWeightKg: currentWeight.average,
       weightDayCount: currentWeight.days,
       previousAverageWeightKg: previousWeight.average,
@@ -206,6 +217,24 @@ export class DailyProjectionService {
       }
     };
   }
+}
+
+function projectGarminExpenditure(summary: ConnectedDailyFitnessSummary | undefined): NonNullable<RecentEnergyBalance["days"][number]["garminExpenditure"]> {
+  const evidence = summary?.energyEvidence;
+  const observedThrough = evidence?.observedThrough ?? null;
+  const observedThroughLocal = evidence?.observedThroughLocal ?? null;
+  const restingKcal = summary?.values.restingExpenditureKcal ?? null;
+  const activeKcal = summary?.values.activeExpenditureKcal ?? null;
+  const dayBoundaryReached = Boolean(summary && evidence && observedThrough !== null &&
+    Date.parse(observedThrough) <= Date.parse(evidence.updatedAt) &&
+    observedThroughLocal === `${shiftLocalDate(summary.localDate, 1)}T00:00:00.000`);
+  const total = summary?.values.totalExpenditureKcal ?? null;
+  const complete = dayBoundaryReached && restingKcal !== null && activeKcal !== null;
+  return {
+    status: total === null ? "unavailable" : complete ? "complete_by_available_evidence" : "provisional",
+    restingKcal, activeKcal, observedThrough, observedThroughLocal, updatedAt: evidence?.updatedAt ?? null,
+    dayBoundaryReached
+  };
 }
 
 function round(value: number): number {

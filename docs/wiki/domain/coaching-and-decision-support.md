@@ -563,13 +563,23 @@ See the [adaptive coaching ADR](../../adr/20261204-persist-adaptive-coaching-rul
 
 `get_recent_energy_balance` and `GET /v1/energy-balance`
 read the seven calendar days preceding the supplied Person-local date.
-Each day compares saved Meal intake with the Garmin daily total and reports
-coverage. Callers can flag known unlogged intake with `incompleteIntakeDates`.
-That day retains visible documented intake and has no balance. Weekly totals
-show how many days contributed. The two seven-day weight averages report
-their measured-day counts. Coach qualifies Garmin expenditure and logged
-intake as estimates of the person's full energy balance.
-See the [nutrient evidence and energy balance ADR](../../adr/20261129-model-nutrient-evidence-and-energy-balance.md).
+Each day compares saved Meal intake with the Garmin daily total. Callers can
+flag known unlogged intake with `incompleteIntakeDates`. That day retains
+documented intake and has no balance. `garminExpenditure` distinguishes
+unavailable, provisional and complete-by-available-evidence values. The last
+state requires the Garmin total, both components and paired wellness cutoffs
+establishing the reported local day boundary. Garmin may revise the summary.
+`observedThrough` and `observedThroughLocal` describe provider coverage, while
+`updatedAt` identifies the stored expenditure revision. Older rows with no
+coverage evidence remain provisional until Garmin supplies sufficient evidence.
+
+`balanceCoverage` reports the number of provisional, confirmed-coverage and
+unavailable balance days and a subtotal for confirmed-coverage days. The
+accumulated estimate includes every available balance, including provisional
+ones. Repeated reads reflect historical corrections as soon as the existing
+worker publishes them. Both weight averages report their measured-day counts.
+See the [energy coverage ADR](../../adr/20261205-qualify-garmin-daily-energy-coverage.md)
+and the [nutrient evidence ADR](../../adr/20261129-model-nutrient-evidence-and-energy-balance.md).
 
 ## Evidence
 

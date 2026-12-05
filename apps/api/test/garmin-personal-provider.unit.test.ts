@@ -59,6 +59,25 @@ describe("Garmin Personal API transport", () => {
     expect(result.activities[0]).toMatchObject({ trainingLoad: null, trainingLoadBasis: null, providerExerciseLoad: 100, providerExerciseLoadBasis: "garmin_activity_training_load_v1", trainingStressScore: 50, intensityFactor: 0.8, caloriesKcal: 400, garminAttributed: true, deviceName: null });
   });
 
+  it.each([
+    ["2026-11-02T00:00:00", true, "2026-11-02T00:00:00.000"],
+    ["2026-11-02T00:00:00+03:00", true, "2026-11-02T00:00:00.000"],
+    ["2026-11-02T00:00:00Z", true, null],
+    ["2026-11-02T00:00:00+02:00", true, null],
+    [undefined, true, null],
+    ["2026-11-02T00:00:00", false, null]
+  ])("retains only corroborated Garmin local coverage (%s, wellness present %s)", async (local, includesWellnessData, expectedLocal) => {
+    const request = fake(url => url.pathname.endsWith("/dailysummaries") ? json({ data: [{
+      calendarDate: "2026-11-01", userProfilePk: 42, includesWellnessData,
+      calories: { burnedTotal: 1800, burnedResting: 1700, burnedActive: 100 },
+      wellnessChronology: { endTimestampGmt: "2026-11-01T21:00:00Z", endTimestampLocal: local }
+    }] }) : undefined);
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-11-01", "2026-11-01");
+    expect(result.connectedDays?.[0]?.fitness).toMatchObject({ energyMovement: { totalExpenditureKcal: 1800 },
+      energyObservedThrough: includesWellnessData ? "2026-11-01T21:00:00.000Z" : null,
+      energyObservedThroughLocal: expectedLocal });
+  });
+
   it("omits failed source groups without authorizing removal or advancing a complete pass", async () => {
     const request = fake(url => {
       if (url.pathname.endsWith("/dailysummaries")) return json({ data: [{ userProfilePk: 42, calendarDate: "2026-11-01", hydration: { consumedInFractionalMl: 500 } }] });

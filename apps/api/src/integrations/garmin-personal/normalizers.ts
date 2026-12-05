@@ -122,13 +122,17 @@ export function bodyBatteryPoint(report: unknown, date: string, timezone: string
   return latest;
 }
 /** Builds independent authoritative groups from the primary v2 daily source. */
-export function connectedDay(summary: Row, date: string, timezone: string): ProviderConnectedDayRecord {
+export function connectedDay(summary: Row, date: string, timezone: string,
+  coverage: { readonly observedThrough: string | null; readonly observedThroughLocal: string | null } | null = null): ProviderConnectedDayRecord {
   const energy = optionalRecord(summary.calories), movement = optionalRecord(summary.movement), intensity = optionalRecord(summary.intensityMinutes), hydration = optionalRecord(summary.hydration);
+  const hasCalories = summary.calories != null;
   return { identity: date, localDate: date, timezone,
     fitness: { energyMovement: {
-      restingExpenditureKcal: numeric(energy.burnedResting), activeExpenditureKcal: numeric(energy.burnedActive), totalExpenditureKcal: numeric(energy.burnedTotal),
+      ...(hasCalories ? { restingExpenditureKcal: numeric(energy.burnedResting), activeExpenditureKcal: numeric(energy.burnedActive), totalExpenditureKcal: numeric(energy.burnedTotal) } : {}),
       movementDistanceMeters: numeric(optionalRecord(movement.steps).distanceInMeters), floorsUp: numeric(optionalRecord(movement.floorsAscended).value), floorsDown: numeric(optionalRecord(movement.floorsDescended).value),
-      moderateMinutes: numeric(intensity.moderate, 0, 1440), vigorousMinutes: numeric(intensity.vigorous, 0, 1440) } },
+      moderateMinutes: numeric(intensity.moderate, 0, 1440), vigorousMinutes: numeric(intensity.vigorous, 0, 1440) },
+      ...(hasCalories ? { energyObservedThrough: coverage?.observedThrough ?? null,
+        energyObservedThroughLocal: coverage?.observedThroughLocal ?? null } : {}) },
     nutrition: { hydration: { consumedFluidMl: numeric(hydration.consumedInFractionalMl) } } };
 }
 /** Only measured intake is imported; goals and empty food logs do not imply zero consumption. */
