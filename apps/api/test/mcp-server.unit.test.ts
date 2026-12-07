@@ -363,14 +363,50 @@ describe("MCP HTTP adapter", () => {
       payload: { jsonrpc: "2.0", id: 137, method: "tools/list", params: {} }
     });
     expect(response.statusCode).toBe(200);
-    const tools = response.json().result.tools as Array<{ name: string; description: string }>;
+    const { tools } = ListToolsResultSchema.parse(response.json().result);
     for (const name of ["get_training_progression", "get_working_weight_proposals", "apply_confirmed_working_weight"])
       expect(tools.find((tool) => tool.name === name)).toBeUndefined();
-    const save = tools.find((tool) => tool.name === "save_confirmed_training_program");
-    expect(save?.description).toContain("without another confirmation or pain checklist");
-    expect(save?.description).toContain("No training history, RIR, Recovery readiness, fixed increment, percentage or next-workout eligibility is required");
-    expect(save?.description).toContain("preserve untouched workouts, prescriptions and cadence");
-    expect(save?.description).toContain("expectedActiveProgramId/expectedLockVersion");
+    const { description = "", inputSchema } = tools.find((tool) => tool.name === "save_confirmed_training_program")!;
+    expect(description).toContain("without another confirmation or pain checklist");
+    expect(description).toContain("No training history, RIR, Recovery readiness, fixed increment, percentage or next-workout eligibility is required");
+    expect(description).toContain("preserve untouched workouts, prescriptions and cadence");
+    expect(description).toContain("expectedActiveProgramId/expectedLockVersion");
+
+    const examples = (description.match(/\{"newProgramId":[^{}]+\}/gu) ?? []).map((json) => JSON.parse(json));
+    expect(examples).toEqual([
+      {
+        newProgramId: expect.any(String),
+        expectedActiveProgramId: expect.any(String),
+        expectedActiveVersionId: expect.any(String),
+        expectedLockVersion: expect.any(Number)
+      },
+      {
+        newProgramId: expect.any(String),
+        expectedActiveProgramId: null,
+        expectedActiveVersionId: null,
+        expectedLockVersion: null
+      }
+    ]);
+
+    const ajv = new Ajv({ strict: false });
+    const installFormats = addFormats as unknown as (instance: Ajv) => Ajv;
+    installFormats(ajv);
+    const validate = ajv.compile(inputSchema);
+    for (const example of examples) {
+      expect(validate({
+        ...example,
+        name: "Synthetic program",
+        note: null,
+        workouts: [{
+          name: "A", prescriptions: [{
+            exerciseVersionId: "00000000-0000-4000-8000-000000000105",
+            loadBasis: "body_weight", targetWeightKg: null, targetSets: 3,
+            targetRepsMin: 8, targetRepsMax: 10, targetRir: null,
+            progressionIncrementKg: null, note: null
+          }]
+        }]
+      }), JSON.stringify(validate.errors)).toBe(true);
+    }
   });
 
   it("delivers program input diagnostics to an MCP client after tool discovery", async () => {
