@@ -304,30 +304,26 @@ const confirmedPrescriptionRequired = [
 ] as const;
 
 const confirmedPrescriptionSchema = {
-  oneOf: [
-    {
-      type: "object",
-      additionalProperties: false,
-      required: ["exerciseVersionId", ...confirmedPrescriptionRequired],
-      properties: {
-        exerciseVersionId: uuidSchema,
-        ...confirmedPrescriptionProperties
-      }
-    },
-    {
-      type: "object",
-      additionalProperties: false,
-      required: ["exercise", ...confirmedPrescriptionRequired],
-      properties: {
-        exercise: confirmedExerciseDescriptorSchema,
-        ...confirmedPrescriptionProperties
-      }
-    }
-  ]
+  type: "object",
+  description: "Supply exactly one exerciseVersionId or exercise. Omit read-only exerciseLabel and position.",
+  additionalProperties: false,
+  required: confirmedPrescriptionRequired,
+  properties: {
+    exerciseVersionId: uuidSchema,
+    exercise: confirmedExerciseDescriptorSchema,
+    ...confirmedPrescriptionProperties
+  },
+  allOf: [{
+    oneOf: [
+      { required: ["exerciseVersionId"] },
+      { required: ["exercise"] }
+    ]
+  }]
 } as const;
 
 const confirmedProgramWorkoutInputSchema = {
   type: "object",
+  description: "Workout order and prescription order come from array order. Omit position.",
   additionalProperties: false,
   required: ["name", "prescriptions"],
   properties: {
@@ -646,63 +642,37 @@ export type ActivateTrainingProgramVersion = FromSchema<
   typeof ActivateTrainingProgramVersionSchema
 >;
 
-const confirmedProgramExpectationProperties = {
-  newProgramId: uuidSchema,
-  expectedActiveVersionId: nullableUuidSchema,
-  expectedActiveProgramId: nullableUuidSchema,
-  expectedLockVersion: {
-    anyOf: [
-      { type: "integer", minimum: 0 },
-      { type: "null" }
-    ]
-  }
-} as const;
-
 export const SaveConfirmedTrainingProgramSchema = {
   $id: "SaveConfirmedTrainingProgram",
   type: "object",
+  additionalProperties: false,
+  required: ["expectedActiveProgramId", "expectedLockVersion", "name", "note", "workouts"],
   dependencies: { newProgramId: ["expectedActiveVersionId"] },
-  oneOf: [
-    {
-      type: "object",
-      additionalProperties: false,
-      required: [
-        "expectedActiveProgramId",
-        "expectedLockVersion",
-        "name",
-        "note",
-        "workouts"
-      ],
-      properties: {
-        ...confirmedProgramExpectationProperties,
-        expectedActiveProgramId: { type: "null" },
-        expectedLockVersion: { type: "null" },
-        ...confirmedProgramVersionInputProperties
-      }
+  properties: {
+    newProgramId: {
+      ...uuidSchema,
+      description: "For a separate program, supply a fresh UUID and expectedActiveVersionId. Reuse the UUID on an exact retry."
     },
-    {
-      type: "object",
-      additionalProperties: false,
-      required: [
-        "expectedActiveProgramId",
-        "expectedLockVersion",
-        "name",
-        "note",
-        "workouts"
-      ],
-      properties: {
-        ...confirmedProgramExpectationProperties,
-        expectedActiveProgramId: uuidSchema,
-        expectedLockVersion: { type: "integer", minimum: 0 },
-        ...confirmedProgramVersionInputProperties
-      }
-    }
-  ]
+    expectedActiveVersionId: {
+      ...nullableUuidSchema,
+      description: "Current active version UUID, or null when no program is active. Required for a separate program."
+    },
+    expectedActiveProgramId: nullableUuidSchema,
+    expectedLockVersion: {
+      description: "Current active program lock version, or null when no program is active.",
+      anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }]
+    },
+    ...confirmedProgramVersionInputProperties
+  },
+  if: { properties: { expectedActiveProgramId: { type: "null" } }, required: ["expectedActiveProgramId"] },
+  then: { properties: { expectedLockVersion: { type: "null" } } },
+  else: { properties: { expectedLockVersion: { type: "integer" } } }
 } as const;
 
 /** Explicitly confirmed complete program snapshot with an optimistic active-state expectation. */
 export type SaveConfirmedTrainingProgram = FromSchema<
-  typeof SaveConfirmedTrainingProgramSchema
+  typeof SaveConfirmedTrainingProgramSchema,
+  { parseIfThenElseKeywords: true }
 >;
 
 export const SaveConfirmedTrainingProgramResultSchema = {
@@ -780,6 +750,51 @@ export const SaveConfirmedTrainingProgramResultSchema = {
 export type SaveConfirmedTrainingProgramResult = FromSchema<
   typeof SaveConfirmedTrainingProgramResultSchema
 >;
+
+/** Structured MCP failure with optional safe JSON Pointer diagnostics for invalid input. */
+export const SaveConfirmedTrainingProgramFailureSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["state", "reason", "recovery"],
+  properties: {
+    state: { enum: ["not_saved", "unknown"] },
+    reason: { enum: ["invalid_snapshot", "stale_active_program", "retryable_failure"] },
+    recovery: { enum: [
+      "read_context_rebuild_exact_snapshot_retry_once",
+      "read_context_compare_then_confirm_replacement",
+      "read_context_verify_or_retry_once"
+    ] },
+    issues: {
+      type: "array",
+      minItems: 1,
+      maxItems: 12,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "code"],
+        properties: {
+          path: { type: "string" },
+          code: { enum: [
+            "missing_required_field", "unexpected_field", "invalid_type",
+            "invalid_value", "expected_one_exercise_reference"
+          ] }
+        }
+      }
+    }
+  }
+} as const;
+
+/** Transport failure for a rejected or unverified confirmed program write. */
+export type SaveConfirmedTrainingProgramFailure = FromSchema<
+  typeof SaveConfirmedTrainingProgramFailureSchema
+>;
+
+/** Advertised MCP output also admits structured errors validated by MCP clients. */
+export const SaveConfirmedTrainingProgramMcpOutputSchema = {
+  $id: "SaveConfirmedTrainingProgramMcpOutput",
+  type: "object",
+  oneOf: [SaveConfirmedTrainingProgramResultSchema, SaveConfirmedTrainingProgramFailureSchema]
+} as const;
 
 export const MaterializeTrainingProgramCadenceSchema = {
   $id: "MaterializeTrainingProgramCadence",

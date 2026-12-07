@@ -257,6 +257,30 @@ describe("Coach program completion and replacement", () => {
       const bad = await rawCall("save_confirmed_training_program", { ...command, expectedActiveVersionId: randomUUID() });
       expect(bad.isError).toBe(true);
       expect((await call("get_active_training_program")).program.id).toBe(program.id);
+      const badFormat = await rawCall("save_confirmed_training_program", {
+        ...command,
+        workouts: command.workouts.map((workout, index) => index === 0 ? {
+          ...workout,
+          position: 1,
+          prescriptions: workout.prescriptions.map((prescription, position) => position === 0 ? {
+            ...prescription,
+            exerciseVersionId: undefined,
+            exerciseLabel: "Synthetic read-only label"
+          } : prescription)
+        } : workout)
+      });
+      expect(badFormat).toMatchObject({
+        isError: true,
+        structuredContent: {
+          state: "not_saved",
+          reason: "invalid_snapshot",
+          issues: expect.arrayContaining([
+            { path: "/workouts/0/position", code: "unexpected_field" },
+            { path: "/workouts/0/prescriptions/0/exerciseLabel", code: "unexpected_field" }
+          ])
+        }
+      });
+      expect((await call("get_active_training_program")).program).toEqual(program);
       const foreign = await fixture();
       try {
         expect((await foreign.rawCall("complete_training_program", {
