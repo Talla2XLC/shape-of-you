@@ -204,6 +204,15 @@ fixed increment, percentage cap or next-workout eligibility applies to this comm
 Coach chooses changes from relevant evidence and existing consent.
 The existing HTTP draft/version/activation lifecycle is unchanged.
 
+The confirmed program save publishes explicit MCP fields for workouts and
+prescriptions. Array order defines positions. A prescription supplies either
+`exerciseVersionId` or `exercise`. Read-only fields such as `position` and
+`exerciseLabel` are rejected on write. For `invalid_snapshot`, the MCP error
+can include up to 12 input issues with a JSON Pointer `path` and a diagnostic
+`code`. The output schema accepts structured failures so standard MCP clients
+can deliver those issues. Coach uses them to correct the request format and
+retry the accepted program once. See the [confirmed program input ADR](../../adr/20261207-expose-confirmed-training-program-input.md).
+
 Each confirmed prescription may pin an existing `ExerciseVersion` or provide a
 strict inline descriptor with the accepted exercise name and only known
 nullable characteristics. Inside the same Person-locked transaction, the

@@ -2034,10 +2034,11 @@ export class TrainingRepository implements TrainingStore {
 
     for (const workout of input.workouts) {
       for (const prescription of workout.prescriptions) {
-        if (!("exercise" in prescription)) {
+        const { exercise } = prescription;
+        if (exercise === undefined) {
           continue;
         }
-        const key = descriptorKey(prescription.exercise);
+        const key = descriptorKey(exercise);
         if (
           resolvedDescriptors.has(key) ||
           missingDescriptors.has(key) ||
@@ -2046,7 +2047,7 @@ export class TrainingRepository implements TrainingStore {
           continue;
         }
         const candidates = availableCatalog.filter(({ version, overlay }) =>
-          descriptorMatches(prescription.exercise, version, overlay?.alias ?? null)
+          descriptorMatches(exercise, version, overlay?.alias ?? null)
         );
         if (candidates.length === 1) {
           const candidate = candidates[0];
@@ -2059,7 +2060,7 @@ export class TrainingRepository implements TrainingStore {
           });
         } else if (candidates.length > 1) {
           ambiguities.set(key, {
-            requestedName: prescription.exercise.name,
+            requestedName: exercise.name,
             candidates: candidates.map(({ exercise, version }) => ({
               exerciseId: exercise.id,
               exerciseVersionId: version.id,
@@ -2070,7 +2071,7 @@ export class TrainingRepository implements TrainingStore {
             }))
           });
         } else {
-          missingDescriptors.set(key, prescription.exercise);
+          missingDescriptors.set(key, exercise);
         }
       }
     }

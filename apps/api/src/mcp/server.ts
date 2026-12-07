@@ -95,6 +95,8 @@ import {
   PersonalInsightsResultSchema,
   RecoveryObservationSchema,
   RecoveryObservationListSchema,
+  SaveConfirmedTrainingProgramFailureSchema,
+  SaveConfirmedTrainingProgramMcpOutputSchema,
   SaveConfirmedTrainingProgramResultSchema,
   SaveConfirmedTrainingProgramSchema,
   SetTrustedExternalActivityTitleResultSchema,
@@ -142,6 +144,7 @@ import {
   type MaterializeTrainingProgramCadence,
   type UpdatePersonPreferences,
   type SaveConfirmedTrainingProgram,
+  type SaveConfirmedTrainingProgramFailure,
   type SetTrustedExternalActivityTitle,
   type SetActivityRecordingMode,
   type TrainingContextQuery,
@@ -746,6 +749,12 @@ function createServer(
     }
     if (!definition.validate(call.params.arguments ?? {})) {
       const input = call.params.arguments ?? {};
+      if (definition.tool.name === "save_confirmed_training_program") {
+        return trainingProgramSaveErrorResult(
+          "invalid_snapshot",
+          trainingProgramSaveInputIssues(definition.validate.errors)
+        );
+      }
       if ((definition.tool.name === "record_daily_context_note" ||
         definition.tool.name === "correct_daily_context_note") &&
         ((input.contextKind === "travel" && input.baselineEligibility === "include") ||
@@ -1133,7 +1142,7 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
     ),
     defineTool(
       "save_confirmed_training_program",
-      "For a separately accepted new program, supply a fresh stable newProgramId UUID and expectedActiveVersionId (null only for confirmed absence); reuse that UUID on exact retries. This creates a distinct program and atomically replaces activity, preserving old history. Without newProgramId this updates the same program. A replay may return an inactive or subsequently revised program; never claim activation from outcome alone. Save the complete program snapshot or exact changes already accepted by the user, atomically as the active immutable version. A direct instruction such as put 25 kg already authorizes that change without another confirmation or pain checklist. Read the current program when needed, preserve untouched workouts, prescriptions and cadence, overlay accepted changes and bind expectedActiveProgramId/expectedLockVersion. No training history, RIR, Recovery readiness, fixed increment, percentage or next-workout eligibility is required. Use explicit exercise versions or the supplied known descriptor; ask only if identity is materially ambiguous. Its typed result verifies the transaction. On conflict refresh current state and retry only within the same consented scope. " + restoredProgramStartGuidance,
+      "For a separately accepted new program, supply a fresh stable newProgramId UUID and expectedActiveVersionId (null only for confirmed absence); reuse that UUID on exact retries. This creates a distinct program and atomically replaces activity, preserving old history. Without newProgramId this updates the same program. A replay may return an inactive or subsequently revised program; never claim activation from outcome alone. Save the complete program snapshot or exact changes already accepted by the user, atomically as the active immutable version. A direct instruction such as put 25 kg already authorizes that change without another confirmation or pain checklist. Read the current program when needed, preserve untouched workouts, prescriptions and cadence, overlay accepted changes and bind expectedActiveProgramId/expectedLockVersion. No training history, RIR, Recovery readiness, fixed increment, percentage or next-workout eligibility is required. Send each workout as {name, prescriptions} in array order. Each prescription must use exactly one exerciseVersionId or exercise descriptor; ask only if identity is materially ambiguous. Omit output-only position, exerciseId and exerciseLabel. Its typed result verifies the transaction. On conflict refresh current state and retry only within the same consented scope. " + restoredProgramStartGuidance,
       SaveConfirmedTrainingProgramSchema,
       SaveConfirmedTrainingProgramResultSchema,
       true,
@@ -1142,7 +1151,9 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
         services.training.saveConfirmedProgram(
           input as SaveConfirmedTrainingProgram
         ),
-      confirmedTrainingProgramWriteResultContent
+      confirmedTrainingProgramWriteResultContent,
+      undefined,
+      SaveConfirmedTrainingProgramMcpOutputSchema
     ),
     defineTool(
       "materialize_training_program_cadence",
@@ -1996,7 +2007,8 @@ function defineTool(
   scope: string,
   execute: (input: Record<string, unknown>) => Promise<unknown>,
   present?: (value: unknown) => string,
-  structured?: (value: unknown) => unknown
+  structured?: (value: unknown) => unknown,
+  advertisedOutputSchema = outputSchema
 ): ToolDefinition {
   if (write && !outputSchema) throw new Error(`Missing output schema for MCP writer ${name}`);
   return {
@@ -2004,8 +2016,8 @@ function defineTool(
       name,
       description: `${toolAuthorityInstruction} ${description}`,
       inputSchema: publishMcpInputSchema(inputSchema) as Tool["inputSchema"],
-      ...(outputSchema
-        ? { outputSchema: publishMcpOutputSchema(outputSchema) as Tool["outputSchema"] }
+      ...(advertisedOutputSchema
+        ? { outputSchema: publishMcpOutputSchema(advertisedOutputSchema) as Tool["outputSchema"] }
         : {}),
       annotations: {
         readOnlyHint: !write,
@@ -2323,13 +2335,45 @@ function inputErrorResult(toolName: string): CallToolResult {
   ));
 }
 
-type TrainingProgramSaveFailureReason =
-  | "invalid_snapshot"
-  | "stale_active_program"
-  | "retryable_failure";
+type TrainingProgramSaveInputIssue = NonNullable<SaveConfirmedTrainingProgramFailure["issues"]>[number];
+
+const trainingProgramReadOnlyFields = new Set(["position", "exerciseId", "exerciseLabel", "visibility"]);
+const trainingProgramIssueCodes: Readonly<Record<string, TrainingProgramSaveInputIssue["code"]>> = {
+  required: "missing_required_field",
+  dependencies: "missing_required_field",
+  additionalProperties: "unexpected_field",
+  type: "invalid_type",
+  oneOf: "expected_one_exercise_reference"
+};
+
+function trainingProgramSaveInputIssues(
+  errors: ValidateFunction["errors"]
+): TrainingProgramSaveInputIssue[] {
+  const issues = new Map<string, TrainingProgramSaveInputIssue>();
+  for (const { instancePath, keyword, params, schemaPath } of errors ?? []) {
+    // Alternative branches report their own failures before AJV reports the failed choice.
+    if (keyword === "if" || /\/(?:anyOf|oneOf)\/\d+\//u.test(schemaPath)) continue;
+
+    // Required fields and paths are defined by the closed schema. An extra
+    // property name is user input, so only echo known read-only fields.
+    let field: string | undefined;
+    if (keyword === "required" || keyword === "dependencies") {
+      field = params.missingProperty as string;
+    } else if (keyword === "additionalProperties") {
+      const property = params.additionalProperty as string;
+      if (trainingProgramReadOnlyFields.has(property)) field = property;
+    }
+    const path = field ? `${instancePath}/${field}` : instancePath;
+    const code = trainingProgramIssueCodes[keyword] ?? "invalid_value";
+    issues.set(`${path}:${code}`, { path, code });
+    if (issues.size === SaveConfirmedTrainingProgramFailureSchema.properties.issues.maxItems) break;
+  }
+  return [...issues.values()];
+}
 
 function trainingProgramSaveErrorResult(
-  reason: TrainingProgramSaveFailureReason
+  reason: SaveConfirmedTrainingProgramFailure["reason"],
+  issues: TrainingProgramSaveInputIssue[] = []
 ): CallToolResult {
   const recovery = reason === "invalid_snapshot"
     ? "read_context_rebuild_exact_snapshot_retry_once"
@@ -2337,19 +2381,21 @@ function trainingProgramSaveErrorResult(
       ? "read_context_compare_then_confirm_replacement"
       : "read_context_verify_or_retry_once";
   const instruction = reason === "invalid_snapshot"
-    ? "TRAINING PROGRAM NOT SAVED: Call get_training_context, rebuild the exact already accepted complete snapshot from the conversation, and retry once. If the accepted snapshot itself lacks an essential detail, ask only one short question for that detail; never ask the user to repeat the whole program."
+    ? "TRAINING PROGRAM NOT SAVED: Use the input issues to correct the request format. Read get_training_context when needed to bind the active snapshot, then retry once with the exact accepted program. Retain the supplied newProgramId if it is a valid UUID. If the accepted snapshot itself lacks an essential detail, ask only one short question for that detail; never ask the user to repeat the whole program."
     : reason === "stale_active_program"
       ? "TRAINING PROGRAM NOT SAVED: Call get_training_context immediately. If the complete active snapshot already equals the accepted version, the read-back verifies success. If it differs, preserve current untouched fields and compare the exact accepted change. Retry within existing consent when that change still applies; ask again only if it materially changes. Never overwrite unrelated concurrent changes."
       : "TRAINING PROGRAM SAVE NOT VERIFIED: Call get_training_context immediately. If the complete active snapshot equals the accepted version, the read-back verifies success. If the previous authority is unchanged, retry the exact accepted snapshot once. If a different active version exists, preserve untouched fields and retry only the exact accepted change when it still applies; materially changed scope needs fresh consent.";
+  const failure: SaveConfirmedTrainingProgramFailure = {
+    state: reason === "retryable_failure" ? "unknown" : "not_saved",
+    reason,
+    recovery,
+    ...(issues.length > 0 ? { issues } : {})
+  };
   return errorResult(
     coachFailureResultContent(
       `${instruction} Until a matching active read-back succeeds, do not claim this uncertain or rejected write succeeded. Keep all tool names, ids, fields, error categories, and recovery mechanics out of the user-facing reply.`
     ),
-    {
-      state: reason === "retryable_failure" ? "unknown" : "not_saved",
-      reason,
-      recovery
-    }
+    failure
   );
 }
 

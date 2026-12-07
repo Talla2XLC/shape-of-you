@@ -8,6 +8,9 @@ import {
   SignJWT
 } from "jose";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ListToolsResultSchema, ToolSchema } from "@modelcontextprotocol/sdk/types.js";
 import type {
   CreateRecoveryObservation,
@@ -368,6 +371,38 @@ describe("MCP HTTP adapter", () => {
     expect(save?.description).toContain("No training history, RIR, Recovery readiness, fixed increment, percentage or next-workout eligibility is required");
     expect(save?.description).toContain("preserve untouched workouts, prescriptions and cadence");
     expect(save?.description).toContain("expectedActiveProgramId/expectedLockVersion");
+  });
+
+  it("delivers program input diagnostics to an MCP client after tool discovery", async () => {
+    const client = new Client({ name: "program-save-regression", version: "1" });
+    const transport = new StreamableHTTPClientTransport(new URL("https://api.example.test/mcp"), {
+      fetch: async (_url, init) => {
+        const response = await fastify.inject({
+          method: (init?.method ?? "GET") as "GET" | "POST" | "DELETE",
+          url: "/mcp",
+          headers: Object.fromEntries(new Headers(init?.headers)),
+          ...(typeof init?.body === "string" ? { payload: init.body } : {})
+        });
+        return new Response(response.body || null, {
+          status: response.statusCode,
+          headers: { "content-type": String(response.headers["content-type"] ?? "application/json") }
+        });
+      }
+    });
+    try {
+      await client.connect(transport as Transport);
+      await client.listTools();
+      const result = await client.callTool({ name: "save_confirmed_training_program", arguments: {} });
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: {
+          reason: "invalid_snapshot",
+          issues: expect.arrayContaining([{ path: "/workouts", code: "missing_required_field" }])
+        }
+      });
+    } finally {
+      await client.close();
+    }
   });
 
   it("publishes OAuth protected-resource metadata", async () => {
@@ -921,10 +956,40 @@ describe("MCP HTTP adapter", () => {
     expect(saveProgramTool).toMatchObject({
       inputSchema: {
         $id: "SaveConfirmedTrainingProgram",
-        oneOf: expect.any(Array)
+        additionalProperties: false,
+        dependencies: { newProgramId: ["expectedActiveVersionId"] },
+        properties: {
+          expectedActiveProgramId: expect.any(Object),
+          expectedActiveVersionId: expect.any(Object),
+          expectedLockVersion: expect.any(Object),
+          workouts: {
+            type: "array",
+            items: {
+              type: "object",
+              required: ["name", "prescriptions"],
+              properties: {
+                prescriptions: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      exerciseVersionId: { type: "string", format: "uuid" },
+                      exercise: {
+                        type: "object",
+                        properties: { name: { type: "string" } }
+                      },
+                      targetSets: { type: "integer" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       },
       outputSchema: {
-        $id: "SaveConfirmedTrainingProgramResult",
+        $id: "SaveConfirmedTrainingProgramMcpOutput",
         oneOf: expect.any(Array)
       },
       annotations: { readOnlyHint: false },
@@ -1265,12 +1330,47 @@ describe("MCP HTTP adapter", () => {
         structuredContent: {
           state: "not_saved",
           reason: "invalid_snapshot",
-          recovery: "read_context_rebuild_exact_snapshot_retry_once"
+          recovery: "read_context_rebuild_exact_snapshot_retry_once",
+          issues: [{ path: "/expectedLockVersion", code: "invalid_type" }]
         }
       });
       expect(invalid.content[0].text).toContain(
         "never ask the user to repeat the whole program"
       );
+      expect(saveConfirmedProgram).not.toHaveBeenCalled();
+
+      const invalidReadFields = (
+        await call(210, "save_confirmed_training_program", {
+          ...confirmedProgram,
+          newProgramId: "00000000-0000-4000-8000-000000000493",
+          workouts: [{
+            name: "A",
+            position: 1,
+            prescriptions: [{
+              ...confirmedProgram.workouts[0]!.prescriptions[0],
+              exerciseVersionId: undefined,
+              position: 1,
+              exerciseLabel: "Synthetic label not for diagnostics",
+              "Synthetic arbitrary key not for diagnostics": "Synthetic value not for diagnostics"
+            }]
+          }]
+        })
+      ).json().result;
+      expect(invalidReadFields).toMatchObject({
+        isError: true,
+        structuredContent: {
+          state: "not_saved",
+          issues: expect.arrayContaining([
+            { path: "/expectedActiveVersionId", code: "missing_required_field" },
+            { path: "/workouts/0/position", code: "unexpected_field" },
+            { path: "/workouts/0/prescriptions/0/position", code: "unexpected_field" },
+            { path: "/workouts/0/prescriptions/0/exerciseLabel", code: "unexpected_field" },
+            { path: "/workouts/0/prescriptions/0", code: "expected_one_exercise_reference" },
+            { path: "/workouts/0/prescriptions/0", code: "unexpected_field" }
+          ])
+        }
+      });
+      expect(JSON.stringify(invalidReadFields)).not.toContain("not for diagnostics");
       expect(saveConfirmedProgram).not.toHaveBeenCalled();
 
       const invalidInlineDescriptor = (
@@ -1292,7 +1392,8 @@ describe("MCP HTTP adapter", () => {
         isError: true,
         structuredContent: {
           state: "not_saved",
-          reason: "invalid_snapshot"
+          reason: "invalid_snapshot",
+          issues: [{ path: "/workouts/0/prescriptions/0/exercise/visibility", code: "unexpected_field" }]
         }
       });
       expect(saveConfirmedProgram).not.toHaveBeenCalled();
