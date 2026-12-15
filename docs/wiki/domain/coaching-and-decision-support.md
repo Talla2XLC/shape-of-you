@@ -504,6 +504,12 @@ and nutrition. It considers strength A, strength B, cardio, active recovery and
 rest without a fixed weekday. The active program supplies the confirmed A/B
 position, and performed work supplies evidence for progression.
 
+When `list_body_composition_observations` is available, the full morning report
+also reads composition for its local date. It presents available fields from
+one current observation, preferring the latest timed measurement and using a
+date-only observation when no timed measurement is available. See the
+[Garmin scale import ADR](../../adr/20261215-import-garmin-scale-body-composition.md).
+
 `get_daily_decision_context` returns the authorized Person's current Coaching
 settings and active `PhysicalGoal` versions alongside the daily facts. The
 settings remain readable when the timezone is unknown. A failed goal read is

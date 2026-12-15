@@ -82,12 +82,21 @@ describe("Garmin typed normalization", () => {
     expect(() => nutritionIntake({ mealDate: "2026-01-19" }, date)).toThrow();
   });
 
-  it("uses documented kg without legacy division and blocks unknown composition units", () => {
+  it("maps weight and percentages while leaving undocumented mass units unknown", () => {
     expect(bodyMeasurements([{ calendarDate: date, timestampGMT: stamp, weight: 80.125, bmi: 24, bodyFat: 20, bodyWater: 55, muscleMass: 42000, boneMass: 3000 }], [date], timezone))
       .toEqual([{ identity: "2026-01-20T12:00:00.000Z", localDate: date, timezone, measuredAt: "2026-01-20T12:00:00.000Z", weightKg: 80.125,
-        composition: { bmi: 24, bodyFatPercent: null, bodyWaterPercent: null, muscleMassKg: null, boneMassKg: null } }]);
+        composition: { bmi: 24, bodyFatPercent: 20, bodyWaterPercent: 55, muscleMassKg: null, boneMassKg: null } }]);
     expect(() => bodyMeasurements([{ calendarDate: date, weight: 80125 }], [date], timezone)).toThrow();
     expect(bodyMeasurements([{ calendarDate: date, bmi: 24 }], [date], timezone)[0]).toMatchObject({ weightKg: null, measuredAt: null });
     expect(bodyMeasurements([], [date], timezone)).toEqual([]);
+  });
+
+  it("keeps usable values when individual composition fields are missing or unusable", () => {
+    expect(bodyMeasurements([{ calendarDate: date, bodyFat: 20 }], [date], timezone)).toMatchObject([
+      { weightKg: null, composition: { bmi: null, bodyFatPercent: 20, bodyWaterPercent: null } }
+    ]);
+    expect(bodyMeasurements([{ calendarDate: date, weight: 80, bodyFat: 0, bodyWater: 5500 }], [date], timezone)).toMatchObject([
+      { weightKg: 80, composition: null }
+    ]);
   });
 });

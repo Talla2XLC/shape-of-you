@@ -24,8 +24,13 @@ Imported ownership is fenced to connection/consent and erasure; manual facts
 retain their existing lifecycle. `GET /v1/connected-data/body-composition` and
 readonly MCP `list_body_composition_observations` expose typed composition with
 provenance, without creating a weight when only composition is present.
-Unverified source units remain null.
-See the [typed Garmin data ADR](../../adr/20261120-import-complete-useful-garmin-personal-data.md).
+The Garmin adapter maps BMI and available body fat and water percentages.
+Muscle and bone mass remain unknown until their Personal API units are verified.
+The adapter reads individual records from `weight/all` and uses the official
+`weight/range?includeAll=true` route if the list is unavailable or invalid.
+An empty successful list needs no fallback. Range averages and adjacent
+measurements never become individual weigh-ins.
+See the [Garmin scale import ADR](../../adr/20261215-import-garmin-scale-body-composition.md).
 
 
 - `POST /v1/weight-measurements` — `201` new, `200` existing Person/source/

@@ -20,6 +20,14 @@ parsing, rollback operations, and production deployment remain separate stages.
 
 ## Content
 
+### 2026-12-15 — Garmin body composition in morning reports
+
+The Garmin Personal API importer reads individual weigh-ins and maps weight,
+BMI, and available body fat and water percentages. The morning report reads
+same-day composition through MCP. Muscle and bone mass remain unknown until
+the source units are verified on an Index S2 measurement. See the
+[Garmin scale import ADR](../adr/20261215-import-garmin-scale-body-composition.md).
+
 ### 2026-12-04 — Adaptive morning coaching
 
 TASK-0190 adds scope-protected MCP management of versioned PhysicalGoal records

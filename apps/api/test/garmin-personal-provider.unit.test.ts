@@ -28,6 +28,44 @@ function fake(overrides: (url: URL, init: RequestInit | undefined) => Response |
 }
 
 describe("Garmin Personal API transport", () => {
+  it("reads individual weigh-ins from the official range endpoint when the list is unavailable", async () => {
+    const date = "2026-11-01";
+    const first = { timestampGMT: Date.parse(`${date}T06:00:00Z`), weight: 80, bodyFat: 20, bodyWater: 55 };
+    const second = { timestampGMT: Date.parse(`${date}T18:00:00Z`), weight: 81, bmi: 24 };
+    const request = fake(url => {
+      if (url.pathname.includes("/weight/all/")) return new Response(null, { status: 400 });
+      if (!url.pathname.includes("/weight/range/")) return undefined;
+      expect(url.searchParams.get("includeAll")).toBe("true");
+      return json({ dailyWeightSummaries: [{ summaryDate: date, numOfWeightEntries: 2, latestWeight: second, allWeightMetrics: [first, second] }],
+        totalAverage: { weight: 80.5 }, previousDateWeight: { weight: 78 } });
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
+    expect(result.incomplete).toBe(false);
+    expect(result.bodyMeasurements).toMatchObject([
+      { identity: `${date}T06:00:00.000Z`, weightKg: 80, composition: { bodyFatPercent: 20, bodyWaterPercent: 55 } },
+      { identity: `${date}T18:00:00.000Z`, weightKg: 81, composition: { bmi: 24 } }
+    ]);
+  });
+
+  it.each([{ allWeightMetrics: undefined }, { allWeightMetrics: [] }])("leaves weigh-ins unpublished when the range omits declared records ($allWeightMetrics)", async ({ allWeightMetrics }) => {
+    const date = "2026-11-01";
+    const request = fake(url => {
+      if (url.pathname.includes("/weight/all/")) return json({ unexpected: true });
+      if (url.pathname.includes("/weight/range/")) return json({ dailyWeightSummaries: [{ summaryDate: date, numOfWeightEntries: 1, allWeightMetrics, latestWeight: { weight: 80 } }] });
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
+    expect(result).toMatchObject({ incomplete: true, bodyMeasurements: [] });
+  });
+
+  it("keeps an empty response from the primary weight route authoritative", async () => {
+    const date = "2026-11-01";
+    const request = fake(url => url.pathname.includes("/weight/all/") ? json([]) : undefined);
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
+    expect(result).toMatchObject({ incomplete: false, bodyMeasurements: [] });
+    expect(request.mock.calls.some(([url]) => String(url).includes("/weight/range/"))).toBe(false);
+  });
+
   it.each(["object", "array"])("accepts the %s Fitness Age DTO while retaining stale source as-of", async shape => {
     const age = { fitnessAge: 32, achievableFitnessAge: 30, lastUpdated: "2026-10-15T12:00:00Z" };
     const request = fake(url => url.pathname.includes("/fitnessage-service/") ? json(shape === "object" ? age : [age]) : undefined);

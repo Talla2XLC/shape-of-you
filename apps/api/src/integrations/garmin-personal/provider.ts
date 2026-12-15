@@ -165,7 +165,20 @@ export class GarminPersonalProvider {
         }
       }
     }
-    const weightResponse = await optionalGet(`/weight-service/weight/all/${fromDate}/${toDate}`);
+    let weighIns: ReturnType<typeof bodyMeasurements> = [];
+    try {
+      try {
+        const weightResponse = await get(`/weight-service/weight/all/${fromDate}/${toDate}`);
+        weighIns = bodyMeasurements(weightResponse, dates, timezone);
+      } catch (error) {
+        if (!(error instanceof IntegrationProviderError) || !["provider_unavailable", "provider_response_invalid"].includes(error.failureCode)) throw error;
+        const weightResponse = await get(`/weight-service/weight/range/${fromDate}/${toDate}?includeAll=true`);
+        weighIns = bodyMeasurements(weightResponse, dates, timezone);
+      }
+    } catch (error) {
+      if (!(error instanceof IntegrationProviderError) || !["provider_unavailable", "provider_timeout", "provider_response_invalid"].includes(error.failureCode)) throw error;
+      incomplete = true;
+    }
     const batteryReports = await optionalGet(`/wellness-service/wellness/bodyBattery/reports/daily?startDate=${fromDate}&endDate=${toDate}`);
     const batteriesByDate = new Map<string, unknown>();
     if (batteryReports != null) {
@@ -300,7 +313,7 @@ export class GarminPersonalProvider {
     }
     if (!complete || accountIds.size > 1) invalid();
     this.assertScope(scope);
-    return { wellness, activities, connectedDays, bodyMeasurements: weightResponse == null || Array.isArray(weightResponse) && weightResponse.length === 0 ? [] : bodyMeasurements(weightResponse, dates, timezone ?? invalid()), incomplete, externalUserId: accountIds.values().next().value ?? null };
+    return { wellness, activities, connectedDays, bodyMeasurements: weighIns, incomplete, externalUserId: accountIds.values().next().value ?? null };
   }
 
   /** Downloads and validates the original ZIP; returns null only for an absent file or a valid ZIP without FIT. */
