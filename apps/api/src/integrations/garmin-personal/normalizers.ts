@@ -148,22 +148,51 @@ export function nutritionIntake(value: unknown, date: string): Exclude<NonNullab
   const hasFood = Array.isArray(foods) && foods.length > 0 || Array.isArray(meals) && meals.some((m) => Array.isArray(record(m).loggedFoods) && (record(m).loggedFoods as unknown[]).length > 0);
   return hasFood || Object.values(values).some((v) => v !== null && v > 0) ? values : null;
 }
-/** Imports official kg weight and composition with verified units only; mass units are deliberately not guessed. */
-export function bodyMeasurements(value: unknown, dates: readonly string[], timezone: string): readonly ProviderBodyMeasurementRecord[] {
+/** Normalizes individual Garmin weigh-ins from the list or includeAll range response. Rejects malformed batches before publication. */
+export function bodyMeasurements(value: unknown, dates: readonly string[], timezone: string | null): readonly ProviderBodyMeasurementRecord[] {
   if (value == null) return [];
-  if (!Array.isArray(value) || value.length > 10000) invalid();
+  let measurements: unknown[];
+  if (Array.isArray(value)) {
+    measurements = value;
+  } else {
+    const { dailyWeightSummaries } = record(value);
+    if (!Array.isArray(dailyWeightSummaries) || dailyWeightSummaries.length > dates.length) invalid();
+    const summaryDates = new Set<string>();
+    measurements = dailyWeightSummaries.flatMap((raw) => {
+      const { summaryDate, numOfWeightEntries, allWeightMetrics } = record(raw);
+      if (typeof summaryDate !== "string" || !dates.includes(summaryDate) || summaryDates.has(summaryDate) || !Array.isArray(allWeightMetrics)) invalid();
+      if (numOfWeightEntries != null && numOfWeightEntries !== allWeightMetrics.length) invalid();
+      summaryDates.add(summaryDate);
+      return allWeightMetrics;
+    });
+  }
+  if (measurements.length > 10000 || (measurements.length > 0 && timezone === null)) invalid();
+  if (timezone === null) return [];
   const seen = new Set<string>();
-  return value.flatMap((raw) => {
+  return measurements.flatMap((raw) => {
     const row = record(raw), measuredAt = row.timestampGMT == null ? null : instant(row.timestampGMT);
     const localDate = measuredAt ? localDateAt(measuredAt, timezone) : row.calendarDate;
     if (typeof localDate !== "string" || !dates.includes(localDate)) invalid();
     const weightKg = numeric(row.weight, 0.5, 700);
-    // The public DTO does not declare units for bodyFat/bodyWater/muscleMass/boneMass.
-    const composition = { bodyFatPercent: null, bodyWaterPercent: null, muscleMassKg: null, boneMassKg: null, bmi: numeric(row.bmi, 0, 200) };
-    if (weightKg === null && composition.bmi === null) return [];
+    // Garmin's range averages describe both fields as percentages. A zero is not a usable body-composition reading.
+    // The individual DTO does not specify the units for muscle and bone mass.
+    const composition = {
+      bodyFatPercent: bodyCompositionPercentage(row.bodyFat),
+      bodyWaterPercent: bodyCompositionPercentage(row.bodyWater),
+      muscleMassKg: null,
+      boneMassKg: null,
+      bmi: numeric(row.bmi, 0, 200)
+    };
+    const hasComposition = Object.values(composition).some((item) => item !== null);
+    if (weightKg === null && !hasComposition) return [];
     const identity = measuredAt ?? `date:${localDate}`;
     if (seen.has(identity)) invalid(); seen.add(identity);
-    return [{ identity, localDate, timezone, measuredAt, weightKg, composition: composition.bmi === null ? null : composition }];
+    return [{ identity, localDate, timezone, measuredAt, weightKg, composition: hasComposition ? composition : null }];
   });
 }
+
+function bodyCompositionPercentage(value: unknown): number | null {
+  return typeof value === "number" && value > 0 && value <= 100 ? value : null;
+}
+
 function invalid(): never { throw new IntegrationProviderError("provider_response_invalid"); }

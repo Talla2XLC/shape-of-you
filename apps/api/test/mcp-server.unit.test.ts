@@ -322,6 +322,8 @@ describe("MCP HTTP adapter", () => {
       "no training-count, mandatory RIR, Recovery-score, fixed-increment, percentage",
       "Preserve qualitative effort in notes without inventing numeric RIR",
       "Preserve restaurant-supplied nutrition as the baseline",
+      "read the report's local date using the same fromDate and toDate",
+      "never present a previous day's measurement as today's",
       "An uncertain write outcome must be checked before retry",
       "a direct instruction or consent already given is sufficient"
     ]) expect(MCP_OPERATIONAL_INSTRUCTIONS).toContain(instruction);

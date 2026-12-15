@@ -224,6 +224,9 @@ Metadata-only проверка официального `dailySleepSummariesByDa
 bodyFat/bodyWater не подтверждены: эти поля остаются null до отдельного
 подтверждения wire units; BMI и явно документированный kg weight импортируются.
 
+15 декабря 2026 года правила отображения процентных полей уточнены в
+[ADR об импорте с весов Garmin](20261215-import-garmin-scale-body-composition.md).
+
 ### Разовые cross-connection corrections и erasure
 
 При разовом переносе сохраняется нормальная same-Person correction chain:
