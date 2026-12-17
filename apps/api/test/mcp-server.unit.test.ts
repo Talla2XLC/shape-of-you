@@ -292,6 +292,30 @@ afterAll(async () => {
   await fastify.close();
 });
 
+function expectCurrentMealRegistrationPolicy(instructions: string) {
+  for (const rule of [
+    "A concrete portion ordered for the current meal, delivered, served at the table, or about to be eaten immediately authorizes registration",
+    "‘заказал’, ‘на ужин съем’, ‘сейчас съем’, ‘приехало’ with a specific dish are sufficient",
+    "‘получил доставку’ and ‘сел за стол’ with a concrete dish for the current meal",
+    "never wait for or request confirmation that it was eaten",
+    "Do not record hypothetical dishes, menu discussion, or plans for future meals",
+    "‘что заказать?’ or ‘завтра съем пасту’",
+    "Before creating a Meal, call list_meals for the corresponding Person-local date with localDate and follow cursor pagination until the complete date has been checked",
+    "including entries from other chats; reuse a matching Meal without another create",
+    "Equal food or calories alone do not prove the same meal",
+    "If the date check fails, do not create a potentially duplicate Meal",
+    "For a new current meal, immediately call record_meal with a stable key",
+    "For later leftovers, an addition, or a changed order affecting that same meal, read the current matching Meal and apply correct_meal with the complete replacement, preserving unchanged items",
+    "Never create a second Meal for such a clarification",
+    "call get_daily_projection for the saved Meal's localDate and the Person's applicable timezone",
+    "daily calories, protein, fat, carbohydrates and fiber from snapshot.nutrition.totals",
+    "progress or remaining amounts against known targets, and coverage or unknowns honestly",
+    "Never repeat a verified write to recover totals"
+  ]) expect(instructions, rule).toContain(rule);
+  expect(instructions).not.toContain("without a pre-read");
+  expect(instructions).not.toContain("use a later date-scoped read only when the user also requested");
+}
+
 describe("MCP HTTP adapter", () => {
   it("publishes durable PostgreSQL authority and fail-closed instructions", async () => {
     const response = await fastify.inject({
@@ -312,6 +336,7 @@ describe("MCP HTTP adapter", () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json().result.instructions).toBe(MCP_OPERATIONAL_INSTRUCTIONS);
+    expectCurrentMealRegistrationPolicy(response.json().result.instructions);
     for (const instruction of [
       "PostgreSQL is fact authority and a knowledge store",
       "Coach owns interpretation, recommendations and consented program changes",
@@ -348,10 +373,10 @@ describe("MCP HTTP adapter", () => {
       expect(MCP_OPERATIONAL_INSTRUCTIONS).toContain(example);
     }
     expect(MCP_ROUTINE_COACH_RESPONSE_EXAMPLES).toContain(
-      "Записал ужин: лосось, кукурузу, овощи, ягоды и бокал вина. Хороший набор белка и овощей; после вина сегодня лучше перейти на воду и оставить вечер спокойным."
+      "Записал заказанный обед: чечевичный суп и говядину. За день пока примерно 1380 ккал, белки 82 г, жиры 48 г, углеводы 155 г, клетчатка 17 из 25 г."
     );
     expect(MCP_ROUTINE_COACH_RESPONSE_EXAMPLES).toContain(
-      "По фото оценил ужин примерно в 670 ккал: около 44 г белка, 29 г жиров и 59 г углеводов. Мясо даёт хороший белок, а большую часть углеводов здесь набирает пюре."
+      "По фото оценил ужин примерно в 670 ккал: около 44 г белка, 29 г жиров и 59 г углеводов. За день примерно 2080 ккал, белки 125 г, жиры 72 г, углеводы 230 г, клетчатка 24 из 25 г."
     );
     expect(MCP_OPERATIONAL_INSTRUCTIONS).not.toContain(
       "Confirm writes"
@@ -802,6 +827,10 @@ describe("MCP HTTP adapter", () => {
     const correctMealTool = body.result.tools.find((tool: { name: string }) =>
       tool.name === "correct_meal"
     );
+    for (const name of ["list_meals", "record_meal", "correct_meal"]) {
+      const tool = body.result.tools.find((candidate: { name: string }) => candidate.name === name);
+      expectCurrentMealRegistrationPolicy(tool.description);
+    }
     expect(correctMealTool?.outputSchema).toMatchObject({ type: "object", required: expect.arrayContaining(["id", "items", "totals"]) });
     expect(correctMealTool?.description).toContain(
       "returned canonical Meal is sufficient typed verification"
@@ -2794,6 +2823,17 @@ describe("MCP HTTP adapter", () => {
       expect(successfulContent.get("correct_meal")).toContain(
         "Do not call list_meals solely to prove that this correction succeeded"
       );
+      for (const name of ["list_meals", "record_meal", "correct_meal"]) {
+        expectCurrentMealRegistrationPolicy(successfulContent.get(name)!);
+      }
+      for (const name of ["record_meal", "correct_meal"]) {
+        expect(successfulContent.get(name)).toContain(
+          "Call get_daily_projection for the saved Meal's localDate and applicable timezone before the final reply"
+        );
+        expect(successfulContent.get(name)).toContain(
+          "Meal capture and correction, which require updated daily nutrition totals"
+        );
+      }
 
       const callMealCorrection = async (
         rpcId: string,
@@ -3513,6 +3553,10 @@ describe("MCP HTTP adapter", () => {
         "FACTUAL-ONLY DAILY PROJECTION"
       );
       expect(dailyProjectionResult.content[0].text).toContain(
+        "show the current daily calories, protein, fat, carbohydrates and fiber from snapshot.nutrition.totals"
+      );
+      expect(dailyProjectionResult.content[0].text).toContain("Never repeat a verified write to recover totals");
+      expect(dailyProjectionResult.content[0].text).toContain(
         "choose relevant facts and observations"
       );
       expect(dailyProjectionResult.content[0].text).not.toContain(
@@ -3565,8 +3609,6 @@ describe("MCP HTTP adapter", () => {
       const forbiddenMealPresentationTerms = [
         "partial",
         "null",
-        "list_meals",
-        "read-back",
         "staging",
         "api",
         "contract",
@@ -3578,6 +3620,8 @@ describe("MCP HTTP adapter", () => {
         firstMealReadResult.content[0].text
       ]) {
         expect(presentation.trim().startsWith("{")).toBe(false);
+        expect(presentation).toContain("keep implementation mechanics invisible");
+        expectCurrentMealRegistrationPolicy(presentation);
         for (const forbidden of forbiddenMealPresentationTerms) {
           expect(presentation.toLowerCase()).not.toContain(forbidden);
         }
