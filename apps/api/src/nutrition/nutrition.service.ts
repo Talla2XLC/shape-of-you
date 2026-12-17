@@ -10,6 +10,8 @@ import type {
   CreateIngredient,
   CreateIngredientVersion,
   CreateMeal,
+  DeleteMeal,
+  DeleteMealResult,
   DailyNutritionTotals,
   Food,
   FoodOverlay,
@@ -161,6 +163,11 @@ export class NutritionService {
       id,
       input
     );
+  }
+
+  /** Excludes the authorized Person's exact current Meal and returns its receipt. */
+  public deleteMeal(input: DeleteMeal): Promise<DeleteMealResult> {
+    return this.store.deleteMeal(this.personContext.getPersonId(), input);
   }
 
   /** Reads one Person-owned Meal or reports a uniform not-found result. */

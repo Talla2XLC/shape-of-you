@@ -859,6 +859,75 @@ export const CorrectMealSchema = {
 /** Full replacement command for append-only Meal correction. */
 export type CorrectMeal = FromSchema<typeof CorrectMealSchema>;
 
+/** Command excluding an exact current Meal after explicit Person consent. */
+export const DeleteMealSchema = {
+  $id: "DeleteNutritionMeal",
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "reason", "dedupeKey"],
+  properties: {
+    id: { type: "string", format: "uuid" },
+    reason: { type: "string", minLength: 1, maxLength: 512 },
+    dedupeKey: { type: "string", minLength: 1, maxLength: 256 }
+  }
+} as const;
+
+/** Person-authorized withdrawal command with a stable retry key. */
+export type DeleteMeal = FromSchema<typeof DeleteMealSchema>;
+
+/** Immutable receipt for excluding one Meal from current Nutrition. */
+export const MealWithdrawalSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["mealId", "localDate", "reason", "dedupeKey", "createdAt"],
+  properties: {
+    mealId: { type: "string", format: "uuid" },
+    localDate: { type: "string", format: "date" },
+    reason: { type: "string", minLength: 1, maxLength: 512 },
+    dedupeKey: { type: "string", minLength: 1, maxLength: 256 },
+    createdAt: { type: "string", format: "date-time" }
+  }
+} as const;
+
+/** Canonical immutable receipt, including the affected Person-local date. */
+export type MealWithdrawal = FromSchema<typeof MealWithdrawalSchema>;
+
+/** Successful terminal withdrawal or a replay with the exact command key and content. */
+export const DeleteMealResultSchema = {
+  $id: "DeleteNutritionMealResult",
+  type: "object",
+  additionalProperties: false,
+  required: ["outcome", "withdrawal"],
+  properties: {
+    outcome: { enum: ["withdrawn", "already_withdrawn"] },
+    withdrawal: MealWithdrawalSchema
+  }
+} as const;
+
+/** A successful delete returns the receipt committed by Nutrition. */
+export type DeleteMealResult = FromSchema<typeof DeleteMealResultSchema>;
+
+/** Stable recovery states for a rejected or unverified delete command. */
+export const DeleteMealFailureSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["state", "reason"],
+  properties: {
+    state: { enum: ["not_saved", "unknown"] },
+    reason: { enum: ["invalid_input", "stale_or_missing_target", "retryable_failure"] }
+  }
+} as const;
+
+/** Structured MCP failure for a Meal withdrawal. */
+export type DeleteMealFailure = FromSchema<typeof DeleteMealFailureSchema>;
+
+/** Advertised MCP output supports SDK validation of both success and failure. */
+export const DeleteMealMcpOutputSchema = {
+  $id: "DeleteNutritionMealMcpOutput",
+  type: "object",
+  oneOf: [DeleteMealResultSchema, DeleteMealFailureSchema]
+} as const;
+
 export const MealIdParamsSchema = {
   ...CatalogIdParamsSchema,
   $id: "NutritionMealIdParams"
@@ -903,7 +972,8 @@ export const MealHistorySchema = {
   additionalProperties: false,
   required: ["items"],
   properties: {
-    items: { type: "array", minItems: 1, items: MealSchema }
+    items: { type: "array", minItems: 1, items: MealSchema },
+    withdrawal: MealWithdrawalSchema
   }
 } as const;
 

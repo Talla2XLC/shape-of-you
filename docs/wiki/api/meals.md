@@ -15,7 +15,8 @@ tags:
 ## Summary
 
 Creates/reads Person-owned Meal snapshots, full-replacement corrections, and
-query-only daily nutrition totals.
+query-only daily nutrition totals. Coach can withdraw an erroneous current Meal
+through MCP.
 
 ## Content
 
@@ -31,7 +32,7 @@ See the [typed Garmin data ADR](../../adr/20261120-import-complete-useful-garmin
 - `GET /v1/nutrition/meals` — current facts with cursor/localDate.
 - `GET /v1/nutrition/meals/:id` — any immutable fact.
 - `POST /v1/nutrition/meals/:id/corrections` — append-only replacement.
-- `GET /v1/nutrition/meals/:id/history` — correction chain.
+- `GET /v1/nutrition/meals/:id/history` — correction chain and withdrawal receipt, when present.
 - `GET /v1/nutrition/daily-totals?localDate=YYYY-MM-DD` — projection.
 - `GET /v1/nutrition/fiber-target` reads the Person's configured daily target.
 - `PUT /v1/nutrition/fiber-target` sets or clears `fiberTargetG`. MCP exposes
@@ -118,6 +119,16 @@ the outcome unknown and do not authorize blind retries. Typed success or matchin
 current read-back verifies persistence; until then the clarification remains
 pending intent. These recovery details remain model-facing and are not exposed
 in ordinary replies.
+
+MCP `delete_meal` uses `meal:write` and accepts the exact current Meal ID,
+reason and stable deletion key after explicit Person consent. The
+Person-locked command returns a canonical withdrawal receipt. The same key,
+ID and reason replay the receipt, while a changed command or stale target
+conflicts. Current lists, coverage, daily totals, weekly energy balance and
+Person timeline exclude withdrawn Meals. Evidence revisions include the
+withdrawal. The MCP output schema admits typed failures, so an unknown result
+can be recovered by an exact retry. Old create and correction keys cannot
+restore the withdrawn lineage. See the [Meal withdrawal ADR](../../adr/20261217-withdraw-incorrect-meals-through-coach.md).
 
 Food weights retain the reported raw or cooked basis. Coach states a necessary
 assumption or clarifies a material ambiguity instead of silently choosing one.

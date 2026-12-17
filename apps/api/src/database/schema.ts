@@ -1750,6 +1750,26 @@ export const meals = pgTable(
   ]
 );
 
+/** A terminal withdrawal of an exact Meal owned by one Person. */
+export const mealWithdrawals = pgTable(
+  "meal_withdrawals",
+  {
+    mealId: uuid("meal_id").primaryKey(),
+    personId: uuid("person_id").notNull().references(() => persons.id),
+    reason: varchar("reason", { length: 512 }).notNull(),
+    dedupeKey: varchar("dedupe_key", { length: 256 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).defaultNow().notNull()
+  },
+  (table) => [
+    foreignKey({
+      name: "meal_withdrawals_meal_person_fk",
+      columns: [table.mealId, table.personId],
+      foreignColumns: [meals.id, meals.personId]
+    }),
+    uniqueIndex("meal_withdrawals_person_dedupe_uq").on(table.personId, table.dedupeKey)
+  ]
+);
+
 export const mealItems = pgTable(
   "meal_items",
   {

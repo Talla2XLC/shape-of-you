@@ -23,6 +23,8 @@ import type {
   CreateIngredient,
   CreateIngredientVersion,
   CreateMeal,
+  DeleteMeal,
+  DeleteMealResult,
   DailyNutritionTotals,
   Food,
   FoodOverlay,
@@ -30,6 +32,7 @@ import type {
   Meal,
   MealHistory,
   MealList,
+  MealWithdrawal,
   NutrientValues,
   PartialNutrientValues,
   UpsertFoodOverlay,
@@ -40,6 +43,7 @@ import type { DatabaseContext } from "../database/context.js";
 import type { DataCoverageEvidence } from "../domain/data-coverage.js";
 import {
   mealItems,
+  mealWithdrawals,
   meals,
   nutritionBrands,
   nutritionBrandVersions,
@@ -80,6 +84,7 @@ import { deriveLocalDate } from "../domain/weight-measurement.js";
 import {
   ConflictError,
   DomainValidationError,
+  MealWithdrawnError,
   NotFoundError
 } from "../domain/errors.js";
 import { toSourceReference } from "../domain/source-reference.js";
@@ -142,6 +147,8 @@ export interface NutritionStore {
     id: string,
     input: CorrectMeal
   ): Promise<CreateMealResult>;
+  /** Excludes one exact current Meal and returns its immutable receipt. */
+  deleteMeal(personId: string, input: DeleteMeal): Promise<DeleteMealResult>;
   findMeal(personId: string, id: string): Promise<Meal | null>;
   listMeals(
     personId: string,
@@ -164,6 +171,29 @@ export interface NutritionStore {
     personId: string,
     localDate: string
   ): Promise<DailyNutritionTotals>;
+}
+
+function currentMeal(executor: Pick<DatabaseContext["db"], "select">) {
+  const successor = alias(meals, "meal_successor");
+  return and(
+    notExists(executor.select({ id: successor.id }).from(successor)
+      .where(eq(successor.supersedesId, meals.id))),
+    notExists(executor.select({ id: mealWithdrawals.mealId }).from(mealWithdrawals)
+      .where(eq(mealWithdrawals.mealId, meals.id)))
+  );
+}
+
+function mealWithdrawalReceipt(
+  row: typeof mealWithdrawals.$inferSelect,
+  localDate: string
+): MealWithdrawal {
+  return {
+    mealId: row.mealId,
+    localDate,
+    reason: row.reason,
+    dedupeKey: row.dedupeKey,
+    createdAt: row.createdAt.toISOString()
+  };
 }
 
 function catalogOwner(
@@ -1148,7 +1178,29 @@ export class NutritionRepository implements NutritionStore {
     if (!meal) {
       throw new Error("Meal conflict did not resolve");
     }
+    await this.assertMealLineageNotWithdrawn(transaction, personId, meal.id);
     return this.serializeMealRow(transaction, meal);
+  }
+
+  private async assertMealLineageNotWithdrawn(
+    transaction: DatabaseTransaction,
+    personId: string,
+    id: string
+  ): Promise<void> {
+    const result = await transaction.execute(sql`
+      with recursive lineage(id) as (
+        select id from ${meals} where id = ${id} and person_id = ${personId}
+        union
+        select successor.id from ${meals} successor
+        join lineage on successor.supersedes_id = lineage.id
+        where successor.person_id = ${personId}
+      )
+      select 1 from lineage
+      join ${mealWithdrawals} withdrawal on withdrawal.meal_id = lineage.id
+      where withdrawal.person_id = ${personId}
+      limit 1
+    `);
+    if (result.rows.length > 0) throw new MealWithdrawnError();
   }
 
   public createMeal(
@@ -1211,6 +1263,7 @@ export class NutritionRepository implements NutritionStore {
       if (!original) {
         throw new NotFoundError("Meal was not found");
       }
+      await this.assertMealLineageNotWithdrawn(transaction, personId, id);
       const successor = await transaction.query.meals.findFirst({
         where: eq(meals.supersedesId, id)
       });
@@ -1281,6 +1334,44 @@ export class NutritionRepository implements NutritionStore {
     });
   }
 
+  /** {@inheritDoc NutritionStore.deleteMeal} */
+  public deleteMeal(personId: string, input: DeleteMeal): Promise<DeleteMealResult> {
+    return this.database.db.transaction(async (transaction) => {
+      await lockPersonEvidenceMutation(transaction, personId);
+      const original = await transaction.query.meals.findFirst({
+        where: and(eq(meals.id, input.id), eq(meals.personId, personId))
+      });
+      if (!original) throw new NotFoundError("Meal was not found");
+
+      const replay = await transaction.query.mealWithdrawals.findFirst({
+        where: and(eq(mealWithdrawals.personId, personId), eq(mealWithdrawals.dedupeKey, input.dedupeKey))
+      });
+      if (replay && (replay.mealId !== input.id || replay.reason !== input.reason)) {
+        throw new ConflictError("Meal withdrawal dedupe key belongs to another command");
+      }
+      if (replay) {
+        return { outcome: "already_withdrawn", withdrawal: mealWithdrawalReceipt(replay, original.localDate) };
+      }
+      const existing = await transaction.query.mealWithdrawals.findFirst({
+        where: and(eq(mealWithdrawals.mealId, input.id), eq(mealWithdrawals.personId, personId))
+      });
+      if (existing) throw new ConflictError("Meal was already withdrawn with another key");
+      const successor = await transaction.query.meals.findFirst({
+        where: eq(meals.supersedesId, input.id)
+      });
+      if (successor) throw new ConflictError("Meal was already superseded");
+
+      const [withdrawal] = await transaction.insert(mealWithdrawals).values({
+        mealId: input.id,
+        personId,
+        reason: input.reason,
+        dedupeKey: input.dedupeKey
+      }).returning();
+      if (!withdrawal) throw new Error("Meal withdrawal was not inserted");
+      return { outcome: "withdrawn", withdrawal: mealWithdrawalReceipt(withdrawal, original.localDate) };
+    });
+  }
+
   public findMeal(
     personId: string,
     id: string
@@ -1301,7 +1392,6 @@ export class NutritionRepository implements NutritionStore {
     cursor?: string,
     localDate?: string
   ): Promise<MealList> {
-    const successor = alias(meals, "meal_successor");
     const decoded = cursor ? decodeMealCursor(cursor) : undefined;
     return this.database.db.transaction(async (transaction) => {
       const rows = await transaction
@@ -1311,12 +1401,7 @@ export class NutritionRepository implements NutritionStore {
           and(
             eq(meals.personId, personId),
             localDate ? eq(meals.localDate, localDate) : undefined,
-            notExists(
-              transaction
-                .select({ id: successor.id })
-                .from(successor)
-                .where(eq(successor.supersedesId, meals.id))
-            ),
+            currentMeal(transaction),
             decoded
               ? or(
                   lt(meals.localDate, decoded.localDate),
@@ -1367,11 +1452,10 @@ export class NutritionRepository implements NutritionStore {
   /** {@inheritDoc NutritionStore.listMealsForLocalDate} */
   public listMealsForLocalDate(personId: string, localDate: string): Promise<readonly Meal[]> {
     return this.database.db.transaction(async (transaction) => {
-      const successor = alias(meals, "daily_meal_successor");
       const rows = await transaction.select().from(meals).where(and(
         eq(meals.personId, personId),
         eq(meals.localDate, localDate),
-        notExists(transaction.select({ id: successor.id }).from(successor).where(eq(successor.supersedesId, meals.id)))
+        currentMeal(transaction)
       )).orderBy(sql`${meals.occurredAt} desc nulls last`, desc(meals.id));
       return Promise.all(rows.map((row) => this.serializeMealRow(transaction, row)));
     });
@@ -1380,7 +1464,6 @@ export class NutritionRepository implements NutritionStore {
   /** {@inheritDoc NutritionStore.listMealsForLocalDateRange} */
   public listMealsForLocalDateRange(personId: string, from: string, to: string): Promise<readonly Meal[]> {
     return this.database.db.transaction(async (transaction) => {
-      const successor = alias(meals, "range_meal_successor");
       const rows = await transaction.select({ meal: meals }).from(meals)
         .innerJoin(sourceReferences, and(eq(meals.sourceReferenceId, sourceReferences.id), eq(meals.personId, sourceReferences.personId)))
         .where(and(
@@ -1388,7 +1471,7 @@ export class NutritionRepository implements NutritionStore {
         gte(meals.localDate, from),
         lte(meals.localDate, to),
         isPersonContextEvidence(),
-        notExists(transaction.select({ id: successor.id }).from(successor).where(eq(successor.supersedesId, meals.id)))
+        currentMeal(transaction)
       )).orderBy(
         desc(meals.localDate),
         sql`${meals.occurredAt} desc nulls last`,
@@ -1400,12 +1483,11 @@ export class NutritionRepository implements NutritionStore {
 
   /** {@inheritDoc NutritionStore.getDataCoverage} */
   public async getDataCoverage(personId: string, from: string, to: string, asOf: string): Promise<DataCoverageEvidence> {
-    const successor = alias(meals, "coverage_meal_successor");
     const current = and(
       eq(meals.personId, personId),
       isPersonContextEvidence(),
       lte(meals.localDate, asOf),
-      notExists(this.database.db.select({ id: successor.id }).from(successor).where(eq(successor.supersedesId, meals.id)))
+      currentMeal(this.database.db)
     );
     const [bounds, items] = await Promise.all([
       this.database.db.select({
@@ -1487,8 +1569,13 @@ export class NutritionRepository implements NutritionStore {
       for (const meal of chain) {
         items.push(await this.serializeMealRow(transaction, meal));
       }
+      const latest = chain.at(-1)!;
+      const withdrawal = await transaction.query.mealWithdrawals.findFirst({
+        where: and(eq(mealWithdrawals.mealId, latest.id), eq(mealWithdrawals.personId, personId))
+      });
       return {
-        items
+        items,
+        ...(withdrawal ? { withdrawal: mealWithdrawalReceipt(withdrawal, latest.localDate) } : {})
       };
     });
   }
@@ -1514,7 +1601,6 @@ export class NutritionRepository implements NutritionStore {
     personId: string,
     localDate: string
   ): Promise<DailyNutritionTotals> {
-    const successor = alias(meals, "daily_meal_successor");
     return this.database.db.transaction(async (transaction) => {
       const rows = await transaction
         .select({
@@ -1549,12 +1635,7 @@ export class NutritionRepository implements NutritionStore {
           and(
             eq(meals.personId, personId),
             eq(meals.localDate, localDate),
-            notExists(
-              transaction
-                .select({ id: successor.id })
-                .from(successor)
-                .where(eq(successor.supersedesId, meals.id))
-            )
+            currentMeal(transaction)
           )
         );
       const row = rows[0];

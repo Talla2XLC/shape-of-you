@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Meal } from "@shape-of-you/contracts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDatabase, type DatabaseContext } from "../src/database/context.js";
@@ -8,6 +11,8 @@ import { NutritionRepository } from "../src/storage/nutrition-repository.js";
 import { NutritionService } from "../src/nutrition/nutrition.service.js";
 import { WeightMeasurementRepository } from "../src/storage/weight-measurement-repository.js";
 import { WeightMeasurementService } from "../src/weight-measurements/weight-measurement.service.js";
+import { DailyProjectionService } from "../src/daily-projections/daily-projection.service.js";
+import { readEvidenceRevision } from "../src/storage/daily-assessment-repository.js";
 import { mcpMealServer, decimalMenuMeal } from "./fixtures/mcp-meal-server.js";
 
 import { trackPoolShutdown } from "./support/pool-shutdown.js";
@@ -43,7 +48,8 @@ async function fixture() {
   const endpoint = mcpMealServer({
     listMeals: (query) => service.listMeals(query),
     createMeal: (input) => service.createMeal(input),
-    correctMeal: (id, input) => service.correctMeal(id, input)
+    correctMeal: (id, input) => service.correctMeal(id, input),
+    deleteMeal: (input) => service.deleteMeal(input)
   }, personId, { weights: {
     list: (query) => weights.list(query), create: (input) => weights.create(input),
     correct: (id, input) => weights.correct(id, input)
@@ -57,8 +63,152 @@ async function fixture() {
     items: original.items.map((item, index) => index === 0 ? { ...item, quantity: 2,
       nutrients: { caloriesKcal: 1270, proteinG: 10.2, fatG: 22, carbsG: 138 } } : item) };
   const count = async () => (await database.pool.query("select count(*)::int as count from meals where person_id=$1", [personId])).rows[0].count;
-  return { ...endpoint, service, weights, personId, meal, correction, count };
+  return { ...endpoint, service, weights, personId, meal, original, correction, count };
 }
+
+describe("Meal withdrawal through MCP and PostgreSQL", () => {
+  it("excludes only the selected Meal from daily and weekly projections and delivers the receipt through the SDK", async () => {
+    const f = await fixture();
+    const client = new Client({ name: "meal-withdrawal-test", version: "1" });
+    const transport = new StreamableHTTPClientTransport(new URL("https://api.example.test/mcp"), {
+      fetch: async (_url, init) => {
+        const response = await f.server.inject({
+          method: (init?.method ?? "GET") as "GET" | "POST" | "DELETE",
+          url: "/mcp",
+          headers: Object.fromEntries(new Headers(init?.headers)),
+          ...(typeof init?.body === "string" ? { payload: init.body } : {})
+        });
+        return new Response(response.body || null, {
+          status: response.statusCode,
+          headers: { "content-type": String(response.headers["content-type"] ?? "application/json") }
+        });
+      }
+    });
+    try {
+      const duplicateInput = decimalMenuMeal(randomUUID());
+      const duplicate = (await f.call("record_meal", duplicateInput)).structuredContent;
+      const date = "2026-10-07";
+      const query = { localDate: "2026-10-08", timezone: "Europe/Belgrade" };
+      const projection = new DailyProjectionService(
+        f.weights,
+        { listForLocalDate: async () => [] } as never,
+        f.service,
+        { listWorkoutSessionsForLocalDate: async () => [] } as never,
+        { listObservationsForLocalDate: async () => [], listAssessmentsForLocalDate: async () => [] } as never,
+        { listForLocalDate: async () => ({ items: [] }) } as never,
+        { listForLocalDate: async () => [] } as never,
+        { isConfigured: () => true, fitness: async () => ({ items: [{
+          localDate: date, provider: "garmin_personal", withdrawn: false,
+          values: { totalExpenditureKcal: 2000, activeExpenditureKcal: 400, restingExpenditureKcal: 1600 }
+        }] }), nutrition: async () => ({ item: null }), bodyComposition: async () => ({ items: [] }) } as never
+      );
+      expect(await f.service.dailyTotals(date)).toMatchObject({ mealCount: 2, totals: { caloriesKcal: 1905 } });
+      expect(await projection.recentEnergyBalance(query)).toMatchObject({
+        accumulatedBalanceKcal: -95, balanceDayCount: 1
+      });
+      const revision = await readEvidenceRevision(database.db, f.personId, date, date);
+      await client.connect(transport as Transport);
+      const { tools } = await client.listTools();
+      expect(tools.find(tool => tool.name === "delete_meal")).toMatchObject({
+        annotations: { destructiveHint: true, idempotentHint: true },
+        outputSchema: { $id: "DeleteNutritionMealMcpOutput" }
+      });
+      expect((await f.list()).tools.find((tool: { name: string }) => tool.name === "delete_meal")).toMatchObject({
+        securitySchemes: [{ type: "oauth2", scopes: ["meal:write"] }]
+      });
+      const invalid = await client.callTool({ name: "delete_meal", arguments: { id: duplicate.id } });
+      expect(invalid).toMatchObject({ isError: true, structuredContent: { state: "not_saved", reason: "invalid_input" } });
+      const command = { id: duplicate.id, reason: "Synthetic duplicate", dedupeKey: randomUUID() };
+      const deleted = await client.callTool({ name: "delete_meal", arguments: command });
+      expect(deleted).toMatchObject({ structuredContent: {
+        outcome: "withdrawn", withdrawal: { mealId: duplicate.id, localDate: date, dedupeKey: command.dedupeKey }
+      } });
+      const current = await f.call("list_meals", { localDate: date });
+      expect(current.structuredContent.items.map((meal: Meal) => meal.id)).toEqual([f.meal.id]);
+      expect(await f.service.listMealsForLocalDate(date)).toEqual(current.structuredContent.items);
+      expect(await f.service.dailyTotals(date)).toMatchObject({ mealCount: 1, totals: { caloriesKcal: 1270 } });
+      expect(await projection.projection({ localDate: date, timezone: query.timezone })).toMatchObject({
+        snapshot: { nutrition: { totals: { mealCount: 1, caloriesKcal: 1270 }, meals: [{ id: f.meal.id }] } }
+      });
+      expect(await projection.recentEnergyBalance(query)).toMatchObject({
+        accumulatedBalanceKcal: -730, balanceDayCount: 1
+      });
+      expect(await readEvidenceRevision(database.db, f.personId, date, date)).not.toEqual(revision);
+      expect(await f.service.mealHistory(duplicate.id)).toMatchObject({
+        items: [{ id: duplicate.id }], withdrawal: { mealId: duplicate.id, reason: command.reason }
+      });
+      const replay = await client.callTool({ name: "delete_meal", arguments: command });
+      expect(replay).toMatchObject({
+        structuredContent: { outcome: "already_withdrawn", withdrawal: (deleted.structuredContent as { withdrawal: unknown }).withdrawal }
+      });
+      expect(await f.call("delete_meal", { ...command, dedupeKey: randomUUID() })).toMatchObject({
+        isError: true, structuredContent: { state: "not_saved", reason: "stale_or_missing_target" }
+      });
+      expect(await f.call("delete_meal", { ...command, reason: "Different synthetic reason" })).toMatchObject({
+        isError: true, structuredContent: { state: "not_saved", reason: "stale_or_missing_target" }
+      });
+      expect(await client.callTool({ name: "record_meal", arguments: duplicateInput })).toMatchObject({ isError: true });
+      expect(await client.callTool({ name: "correct_meal", arguments: { ...f.correction, id: duplicate.id } })).toMatchObject({ isError: true });
+      expect(await f.call("delete_meal", { ...command, id: f.meal.id })).toMatchObject({
+        isError: true, structuredContent: { state: "not_saved", reason: "stale_or_missing_target" }
+      });
+      expect(await f.count()).toBe(2);
+      const withdrawalCount = await database.pool.query("select count(*)::int as count from meal_withdrawals where person_id=$1", [f.personId]);
+      expect(withdrawalCount.rows[0].count).toBe(1);
+      expect(await f.service.getDataCoverage(date, date, date)).toMatchObject({ days: [{ localDate: date, usable: true }] });
+      await f.call("delete_meal", { id: f.meal.id, reason: "Synthetic remaining Meal", dedupeKey: randomUUID() });
+      expect(await f.service.getDataCoverage(date, date, date)).toMatchObject({ firstDataDate: null, lastDataDate: null, days: [] });
+      expect(await projection.recentEnergyBalance(query)).toMatchObject({
+        accumulatedBalanceKcal: null, balanceDayCount: 0
+      });
+    } finally { await client.close(); await f.server.close(); }
+  });
+
+  it("withdraws a corrected lineage exactly once even after a lost acknowledgement", async () => {
+    const f = await fixture();
+    try {
+      const corrected = (await f.call("correct_meal", f.correction)).structuredContent;
+      const command = { id: corrected.id, reason: "Synthetic withdrawal", dedupeKey: randomUUID() };
+      expect(await f.call("delete_meal", { ...command, id: f.meal.id })).toMatchObject({ isError: true });
+      const other = await fixture();
+      try {
+        expect(await other.call("delete_meal", command)).toMatchObject({ isError: true });
+      } finally { await other.server.close(); }
+      const real = f.service.deleteMeal.bind(f.service);
+      vi.spyOn(f.service, "deleteMeal").mockImplementationOnce(async input => {
+        await real(input);
+        throw new Error("Synthetic withdrawal acknowledgement loss");
+      });
+      expect(await f.call("delete_meal", command)).toMatchObject({
+        isError: true, structuredContent: { state: "unknown", reason: "retryable_failure" }
+      });
+      expect(await f.call("delete_meal", command)).toMatchObject({
+        structuredContent: { outcome: "already_withdrawn", withdrawal: { mealId: corrected.id } }
+      });
+      expect(await f.call("list_meals", { localDate: "2026-10-07" })).toMatchObject({ structuredContent: { items: [] } });
+      expect(await f.call("record_meal", f.original)).toMatchObject({ isError: true });
+      expect(await f.call("correct_meal", f.correction)).toMatchObject({ isError: true });
+      expect(await f.service.mealHistory(f.meal.id)).toMatchObject({
+        items: [{ id: f.meal.id }, { id: corrected.id }], withdrawal: { mealId: corrected.id }
+      });
+      expect(await f.count()).toBe(2);
+    } finally { await f.server.close(); }
+  });
+
+  it("serializes concurrent deletion and correction of the exact current Meal", async () => {
+    const f = await fixture();
+    try {
+      const [deleted, corrected] = await Promise.all([
+        f.call("delete_meal", { id: f.meal.id, reason: "Synthetic withdrawal", dedupeKey: randomUUID() }),
+        f.call("correct_meal", f.correction)
+      ]);
+      expect(Number(deleted.isError !== true) + Number(corrected.isError !== true)).toBe(1);
+      const current = await f.call("list_meals", { localDate: "2026-10-07" });
+      expect(current.structuredContent.items).toHaveLength(deleted.isError ? 1 : 0);
+      if (deleted.isError) expect(current.structuredContent.items[0].id).toBe(corrected.structuredContent.id);
+    } finally { await f.server.close(); }
+  });
+});
 
 describe("Meal and Weight unknown outcomes through MCP and PostgreSQL", () => {
   it.each([false, true])("verifies Meal creation before exact retry; committed=%s", async (committed) => {
