@@ -63,9 +63,25 @@ creation requires comparing the exact current Meal and report identity before
 an exact retry with the original key. Similar food or totals alone do not verify
 that report. TASK-0178's shared handling is delivered to staging; verification
 in the original client conversation remains pending.
-Routine capture may end with a natural acknowledgement; advice
-or a question is added when useful or requested. Ordinary replies keep internal
-transport and completeness vocabulary out of the conversation.
+Natural current-meal reports authorize immediate registration of the stated
+portion, including a concrete order, delivery, sitting down to eat or an
+imminent meal. Coach does not wait for confirmation of consumption. Menu
+discussion, hypothetical dishes and future meal plans remain unsaved. Before
+creating a Meal, Coach reads the complete date-scoped `list_meals` result,
+following pagination as needed, and reuses an existing matching entry from the
+Person's shared journal, regardless of chat. Leftovers, additions and order
+changes update that current Meal through `correct_meal`.
+
+After create or correction, Coach calls `get_daily_projection` for the meal's
+local date and applicable timezone, then presents daily recorded calories,
+protein, fat, carbohydrates and fiber with available targets and coverage.
+The saved Meal verifies the write independently of the totals read. An
+unavailable projection leaves the confirmed save intact; Coach never repeats
+a successful write to recover daily totals. Advice or a question is added when
+useful or requested. Ordinary replies keep internal transport and completeness
+vocabulary out of the conversation. These instructions are delivered by MCP
+initialize, Meal tool discovery and result guidance. See the
+[current Meal registration ADR](../../adr/20261217-register-immediate-meals-through-coach.md).
 
 The connector-facing schemas remain backward compatible under the existing
 tool names. Evidence fields stay advertised for current clients but are
@@ -104,8 +120,8 @@ committed transaction in both `structuredContent` and an additional JSON
 TextContent block alongside guidance. Both representations match, allowing
 clients without structured-content support to read the saved fact. An empty or
 invalid service result returns unknown rather than fabricated success. A valid
-canonical response is sufficient write verification; another list is used only when the user also
-requested the updated day or totals, and it must not replay the correction.
+canonical response is sufficient write verification; the subsequent daily
+projection supplies the updated day totals and must not replay the correction.
 Invalid replacements return a machine-readable re-read/rebuild/retry state;
 stale or missing targets require the same rebase onto the current Meal; other
 execution failures return `state: unknown` with

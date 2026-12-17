@@ -66,6 +66,62 @@ async function fixture() {
   return { ...endpoint, service, weights, personId, meal, original, correction, count };
 }
 
+describe("Current Meal registration across Coach sessions", () => {
+  it("finds the existing order on a later page and corrects its portion in the shared daily projection", async () => {
+    const f = await fixture();
+    const projection = new DailyProjectionService(
+      f.weights,
+      { listForLocalDate: async () => [] } as never,
+      f.service,
+      { listWorkoutSessionsForLocalDate: async () => [] } as never,
+      { listObservationsForLocalDate: async () => [], listAssessmentsForLocalDate: async () => [] } as never,
+      { listForLocalDate: async () => ({ items: [] }) } as never,
+      { listForLocalDate: async () => [] } as never
+    );
+    const secondCoach = mcpMealServer(f.service, f.personId, { dailyProjection: projection });
+    const date = "2026-10-08";
+    const query = { localDate: date, timezone: "Europe/Belgrade" };
+    const order = {
+      ...decimalMenuMeal(randomUUID()), occurredAt: `${date}T12:00:00Z`,
+      items: [{ label: "Synthetic ordered lunch", quantity: 1, unit: "serving",
+        nutrients: { caloriesKcal: 200, proteinG: 10, fatG: 5, carbsG: 20, fiberG: 4, carbsBasis: "available" } }]
+    };
+    try {
+      expect((await f.call("list_meals", { localDate: date })).structuredContent.items).toEqual([]);
+      const saved = await f.call("record_meal", order);
+      expect(saved.isError).not.toBe(true);
+      const separate = await f.call("record_meal", {
+        ...order, occurredAt: `${date}T18:00:00Z`, kind: "dinner", dedupeKey: randomUUID()
+      });
+      expect(separate.isError).not.toBe(true);
+      const firstPage = await secondCoach.call("list_meals", { localDate: date, limit: 1 });
+      expect(firstPage.structuredContent.items).toMatchObject([{ id: separate.structuredContent.id }]);
+      expect(firstPage.structuredContent.nextCursor).toEqual(expect.any(String));
+      const secondPage = await secondCoach.call("list_meals", {
+        localDate: date, limit: 1, cursor: firstPage.structuredContent.nextCursor
+      });
+      expect(secondPage.structuredContent.items).toMatchObject([{ id: saved.structuredContent.id }]);
+      expect(secondPage.structuredContent.nextCursor).toBeNull();
+      expect(secondPage.content[0].text).toContain("including entries from other chats; reuse a matching Meal without another create");
+      await f.service.setFiberTarget({ fiberTargetG: 25 });
+      expect((await secondCoach.call("get_daily_projection", query)).structuredContent.snapshot.nutrition)
+        .toMatchObject({ fiberTargetG: 25, totals: { mealCount: 2, caloriesKcal: 400,
+          proteinG: 20, fatG: 10, carbsG: 40, fiberG: 8 } });
+      const corrected = await secondCoach.call("correct_meal", {
+        ...order, id: saved.structuredContent.id, dedupeKey: randomUUID(), reason: "Half of the ordered portion left over",
+        items: [{ ...order.items[0]!, quantity: 0.5,
+          nutrients: { caloriesKcal: 100, proteinG: 5, fatG: 2.5, carbsG: 10, fiberG: 2, carbsBasis: "available" } }]
+      });
+      expect(corrected.isError).not.toBe(true);
+      expect(corrected.structuredContent.supersedesId).toBe(saved.structuredContent.id);
+      expect(corrected.content[0].text).toContain("Call get_daily_projection for the saved Meal's localDate");
+      expect((await secondCoach.call("get_daily_projection", query)).structuredContent.snapshot.nutrition)
+        .toMatchObject({ fiberTargetG: 25, totals: { mealCount: 2, caloriesKcal: 300,
+          proteinG: 15, fatG: 7.5, carbsG: 30, fiberG: 6 } });
+    } finally { await secondCoach.server.close(); await f.server.close(); }
+  });
+});
+
 describe("Meal withdrawal through MCP and PostgreSQL", () => {
   it("excludes only the selected Meal from daily and weekly projections and delivers the receipt through the SDK", async () => {
     const f = await fixture();
