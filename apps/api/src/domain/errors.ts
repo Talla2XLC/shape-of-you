@@ -34,6 +34,14 @@ export class ConflictError extends ApplicationError {
   }
 }
 
+/** A prior Meal fact belongs to a lineage that has been withdrawn. */
+export class MealWithdrawnError extends ConflictError {
+  public constructor() {
+    super("Meal was withdrawn");
+    this.name = "MealWithdrawnError";
+  }
+}
+
 /** Indicates that source facts changed before an immutable assessment snapshot was stored. */
 export class DailyAssessmentEvidenceChangedError extends Error {
   public constructor() {

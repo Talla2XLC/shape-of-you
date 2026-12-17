@@ -37,9 +37,11 @@ resolution. Unsupported kinds, Photo markers, missing nutrients, and broken
 links block apply.
 
 Correction creates a complete replacement with `supersedes_id`. Current/history
-queries follow the same append-only semantics as other facts. Daily totals are
-a query projection over current Meals for Person and local date, not a
-`DayRecord` or authority table.
+queries follow the same append-only semantics as other facts. An immutable
+`MealWithdrawal` excludes one exact current Meal from Nutrition while recording
+its reason and retry identity. Earlier versions remain historical. Daily and
+weekly totals, coverage and current timeline use current Meals without
+withdrawals. See the [Meal withdrawal ADR](../../adr/20261217-withdraw-incorrect-meals-through-coach.md).
 
 ## Evidence
 

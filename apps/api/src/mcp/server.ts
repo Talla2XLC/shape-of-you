@@ -23,6 +23,9 @@ import {
   CorrectBodyMeasurementSessionSchema,
   CorrectDailyContextNoteSchema,
   CorrectMealSchema,
+  DeleteMealSchema,
+  DeleteMealResultSchema,
+  DeleteMealMcpOutputSchema,
   CorrectRecoveryObservationSchema,
   CorrectWeightMeasurementSchema,
   CorrectWorkoutSessionSchema,
@@ -118,6 +121,8 @@ import {
   type CorrectBodyMeasurementSession,
   type CorrectDailyContextNote,
   type CorrectMeal,
+  type DeleteMeal,
+  type DeleteMealFailure,
   type CorrectRecoveryObservation,
   type CorrectWeightMeasurement,
   type CorrectWorkoutSession,
@@ -189,6 +194,7 @@ import {
   ConflictError,
   DailyAssessmentEvidenceChangedError,
   DomainValidationError,
+  MealWithdrawnError,
   NotFoundError
 } from "../domain/errors.js";
 import {
@@ -214,7 +220,7 @@ interface McpServices {
   readonly weights: Pick<WeightMeasurementService, "list" | "create" | "correct">;
   readonly bodyMeasurements: Pick<BodyMeasurementSessionService, "list" | "create" | "correct">;
   readonly nutrition: Pick<NutritionService, "listMeals" | "createMeal" | "correctMeal"> &
-    Partial<Pick<NutritionService, "setFiberTarget" | "getFiberTarget">>;
+    Partial<Pick<NutritionService, "setFiberTarget" | "getFiberTarget" | "deleteMeal">>;
   readonly training: Pick<
     TrainingService,
     | "listWorkoutSessions"
@@ -859,6 +865,17 @@ function createServer(
       if (isPhysicalGoalWriter(definition.tool.name)) {
         return physicalGoalWriteFailure(definition.tool.name, error);
       }
+      if ((definition.tool.name === "record_meal" || definition.tool.name === "correct_meal") &&
+        error instanceof MealWithdrawnError) {
+        return errorResult(coachFailureResultContent(
+          "This Meal belongs to a withdrawn record. It is excluded from current nutrition. Do not retry the old command, create a new Meal, or claim that the withdrawn Meal is saved. Record a separate Meal only on a new direct report."
+        ));
+      }
+      if (definition.tool.name === "delete_meal") {
+        return mealWithdrawalErrorResult(
+          error instanceof ConflictError || error instanceof NotFoundError ? "stale_or_missing_target" : "retryable_failure"
+        );
+      }
       if (
         definition.tool.name === "correct_meal" &&
         (error instanceof ConflictError || error instanceof NotFoundError)
@@ -1052,6 +1069,20 @@ function createTools(services: McpServices, now: () => Date): readonly ToolDefin
       },
       () => mealCorrectionWriteResultContent
     ),
+    ...(services.nutrition.deleteMeal ? [
+      defineTool(
+        "delete_meal",
+        "Exclude an exact current Meal from the authorized Person's nutrition journal and all daily and weekly projections after the user's explicit deletion request. A direct unambiguous instruction authorizes this exact deletion. If the ID is unknown, read list_meals for the reported date and identify the current Meal before calling this command. Ask only if the intended target remains ambiguous. Supply its exact id, reason, and a stable dedupeKey for this deletion. The committed withdrawal receipt verifies exclusion, including on an exact retry. History remains available. Read the affected day and weekly energy balance when the user asks for recalculated totals. On a stale target, do not delete a successor or another Meal without resolving the user's actual intent.",
+        DeleteMealSchema,
+        DeleteMealResultSchema,
+        true,
+        MCP_MEAL_WRITE_SCOPE,
+        (input) => services.nutrition.deleteMeal!(input as DeleteMeal),
+        () => coachResultContent("The exact Meal was withdrawn from current nutrition and its canonical receipt verifies the operation. Reply naturally and retrieve updated daily or weekly totals when requested."),
+        undefined,
+        DeleteMealMcpOutputSchema
+      )
+    ] : []),
     defineTool(
       "get_active_training_program",
       "Read the authorized person's active training program and exact exercise version references. A typed absent result proves that no active program exists; a tool error remains unknown.",
@@ -2027,7 +2058,7 @@ function defineTool(
         : {}),
       annotations: {
         readOnlyHint: !write,
-        destructiveHint: false,
+        destructiveHint: name === "delete_meal",
         idempotentHint: true,
         openWorldHint: false
       },
@@ -2145,6 +2176,7 @@ function uncertainWriteResult(toolName: string): CallToolResult {
     ), { outcome: "unknown", reason: "write_outcome_unverified", recovery: "lookup_original_receipt" });
   }
   if (toolName === "correct_meal") return mealCorrectionErrorResult("retryable_failure");
+  if (toolName === "delete_meal") return mealWithdrawalErrorResult("retryable_failure");
   if (toolName === "save_confirmed_training_program") return trainingProgramSaveErrorResult("retryable_failure");
   if (toolName === "materialize_training_program_cadence") return trainingProgramCadenceErrorResult("retryable_failure");
   if (isRecoveryContextWriter(toolName)) return recoveryContextWriteErrorResult(toolName, "write_failed");
@@ -2302,6 +2334,9 @@ function inputErrorResult(toolName: string): CallToolResult {
   if (toolName === "correct_meal") {
     return mealCorrectionErrorResult("invalid_replacement");
   }
+  if (toolName === "delete_meal") {
+    return mealWithdrawalErrorResult("invalid_input");
+  }
   if (toolName === "save_confirmed_training_program") {
     return trainingProgramSaveErrorResult("invalid_snapshot");
   }
@@ -2434,6 +2469,20 @@ type MealCorrectionFailureReason =
   | "invalid_replacement"
   | "stale_or_missing_target"
   | "retryable_failure";
+
+function mealWithdrawalErrorResult(reason: DeleteMealFailure["reason"]): CallToolResult {
+  const instruction = reason === "retryable_failure"
+    ? "MEAL DELETION OUTCOME UNKNOWN: Retry once with the same exact id, reason and dedupeKey. The canonical withdrawal receipt verifies whether the command applied. If the exact retry also fails, leave the outcome unknown. The Meal's absence from a current list alone cannot distinguish a withdrawal from a correction."
+    : reason === "stale_or_missing_target"
+      ? "MEAL DELETION NOT APPLIED: Read list_meals for the intended local date. Resolve the exact target with the user if needed. Do not delete another Meal or an unconfirmed successor. Preserve the original deletion intent."
+      : "MEAL DELETION NOT APPLIED: Correct the request format once using the already authorized exact Meal, reason and stable deletion key.";
+  const failure: DeleteMealFailure = {
+    state: reason === "retryable_failure" ? "unknown" : "not_saved",
+    reason
+  };
+  return errorResult(coachFailureResultContent(instruction +
+    " Report the known result naturally. A successful typed receipt verifies the operation."), failure);
+}
 
 function mealCorrectionErrorResult(
   reason: MealCorrectionFailureReason

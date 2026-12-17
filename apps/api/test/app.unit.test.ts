@@ -201,6 +201,7 @@ const nutritionStore: NutritionStore = {
   upsertFoodOverlay: unreachable,
   createMeal: unreachable,
   correctMeal: unreachable,
+  deleteMeal: unreachable,
   findMeal: unreachable,
   listMeals: unreachable,
   listMealsForLocalDate: unreachable,
