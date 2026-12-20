@@ -5,9 +5,8 @@
 - Статус: completed 2026-08-18; implementation, независимый Quality Review,
   Architecture Review и post-quality documentation review завершены.
 - Commit, push, deployment и любые staging-операции не входят в разрешение.
-- Работа выполняется только в основном монорепозитории
-  `/Users/MmM/WebstormProjects/shape-of-you`; старый desktop worktree не
-  используется.
+- Работа выполняется только в основном checkout монорепозитория Shape of You;
+  старый desktop worktree не используется.
 
 ## Исходный запрос
 
