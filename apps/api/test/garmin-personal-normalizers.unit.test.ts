@@ -84,12 +84,36 @@ describe("Garmin typed normalization", () => {
 
   it("normalizes Garmin weight, muscle and bone masses from grams while preserving percentages", () => {
     expect(bodyMeasurements([{ calendarDate: date, timestampGMT: stamp, weight: 80125, bmi: 24, bodyFat: 20, bodyWater: 55, muscleMass: 42125, boneMass: 3125 }], [date], timezone))
-      .toEqual([{ identity: "2026-01-20T12:00:00.000Z", localDate: date, timezone, measuredAt: "2026-01-20T12:00:00.000Z", weightKg: 80.125,
+      .toEqual([{ identity: "2026-01-20T12:00:00.000Z", localDate: date, timezone, providerCalendarDate: date, measuredAt: "2026-01-20T12:00:00.000Z", weightKg: 80.125,
         composition: { bmi: 24, bodyFatPercent: 20, bodyWaterPercent: 55, muscleMassKg: 42.125, boneMassKg: 3.125 } }]);
     expect(() => bodyMeasurements([{ calendarDate: date, weight: 80.125 }], [date], timezone)).toThrow();
     expect(() => bodyMeasurements([{ calendarDate: date, weight: 700001 }], [date], timezone)).toThrow();
     expect(bodyMeasurements([{ calendarDate: date, bmi: 24 }], [date], timezone)[0]).toMatchObject({ weightKg: null, measuredAt: null });
     expect(bodyMeasurements([], [date], timezone)).toEqual([]);
+  });
+
+  it("keeps the original UTC timestamp and resolves each weigh-in's observed local offset", () => {
+    const utc = Date.parse("2026-12-24T18:30:00Z");
+    const localDate = "2026-12-25";
+    const record = { timestampGMT: utc, date: utc + 7 * 3600000, calendarDate: localDate, weight: 80000 };
+    const dates = ["2026-12-24", localDate];
+    const expected = { identity: "2026-12-24T18:30:00.000Z", measuredAt: "2026-12-24T18:30:00.000Z", localDate, observedOffsetMinutes: 420 };
+    expect(bodyMeasurements([record], dates, "Asia/Bangkok")[0]).toMatchObject({ ...expected, timezone: "Asia/Bangkok" });
+    expect(bodyMeasurements([record], dates, "Europe/Moscow", "Asia/Bangkok")[0]).toMatchObject({ ...expected, timezone: "Asia/Bangkok" });
+    expect(bodyMeasurements([record], dates, "Europe/Moscow", "Europe/Moscow")[0]).toMatchObject({ ...expected, timezone: "+07:00" });
+    const fractional = { ...record, date: utc + 345 * 60000, calendarDate: localDate };
+    expect(bodyMeasurements([fractional], dates, null)[0]).toMatchObject({ ...expected, observedOffsetMinutes: 345, timezone: "+05:45" });
+  });
+
+  it("corroborates historical DST at the measured instant and rejects inconsistent offset evidence", () => {
+    const summer = Date.parse("2026-07-01T22:30:00Z");
+    const record = { timestampGMT: summer, date: summer + 2 * 3600000, calendarDate: "2026-07-02", weight: 80000 };
+    expect(bodyMeasurements([record], ["2026-07-02"], "Europe/Belgrade")[0]).toMatchObject({ timezone: "Europe/Belgrade", observedOffsetMinutes: 120, localDate: "2026-07-02" });
+    for (const invalidDate of [summer + 2 * 3600000 + 1, summer + 15 * 3600000, summer - 13 * 3600000]) {
+      expect(() => bodyMeasurements([{ ...record, date: invalidDate }], ["2026-07-02"], "Europe/Belgrade")).toThrow();
+    }
+    expect(() => bodyMeasurements([{ ...record, calendarDate: "2026-07-01" }], ["2026-07-01", "2026-07-02"], "Europe/Belgrade")).toThrow();
+    expect(() => bodyMeasurements([{ ...record, date: undefined }], ["2026-07-02"], "UTC")).toThrow();
   });
 
   it("keeps usable values when individual composition fields are missing or unusable", () => {

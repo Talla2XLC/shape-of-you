@@ -20,6 +20,15 @@ parsing, rollback operations, and production deployment remain separate stages.
 
 ## Content
 
+### 2026-12-20 — Garmin weigh-in timezones across travel
+
+Garmin weigh-ins now retain the local date and timezone or observed UTC offset
+of the measurement. The completed cutover timezone is used for ownership checks.
+The rolling weight transport includes the latest local day independently of
+the other endpoints. Reconciliation corrects existing weight and composition
+facts through their existing version chains. See the
+[Garmin measurement timezone ADR](../adr/20261220-preserve-garmin-weigh-in-local-time.md).
+
 ### 2026-12-15 — Garmin body composition in morning reports
 
 The Garmin Personal API importer reads individual weigh-ins and maps weight,

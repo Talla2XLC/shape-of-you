@@ -91,6 +91,12 @@ History uses bounded fourteen-day windows with complete activity pagination;
 ZIP files are validated and decoded in memory. Empty windows do not end the
 entire historical scan.
 
+Rolling weigh-in reads extend their transport upper date when a new local day
+has begun elsewhere in the world. The cutover ownership boundary and the
+other endpoint windows retain their original semantics. Garmin's fresh
+profile and the measurement's paired timestamps resolve local time without
+requiring reconnection. See the [Garmin measurement timezone ADR](../../adr/20261220-preserve-garmin-weigh-in-local-time.md).
+
 The backend rejects competing provider activation under the same Person lock,
 including retained imported evidence after disconnect. A disconnected empty
 Garmin connection does not hide an active Intervals connection from Coach.

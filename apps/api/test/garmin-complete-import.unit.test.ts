@@ -26,7 +26,7 @@ function harness(result: ProviderReconciliation) {
   });
   const withdrawObservation = vi.fn(async () => ({ observation: { id: "00000000-0000-4000-8000-000000000006" }, created: true }));
   const store = { recordInbox: vi.fn(async () => ({ state: "process", receiptId: "receipt" })), recoveryFact: vi.fn(async () => null),
-    recoveryFactKeys: vi.fn(async () => [] as string[]), linkRecoveryFact: vi.fn(), completeInbox: vi.fn(), markSyncSucceeded: vi.fn(), markSyncPartial: vi.fn(), markSyncFailed: vi.fn(), releaseClaim: vi.fn() };
+    personTimezone: vi.fn(async () => "Europe/Moscow"), recoveryFactKeys: vi.fn(async () => [] as string[]), linkRecoveryFact: vi.fn(), completeInbox: vi.fn(), markSyncSucceeded: vi.fn(), markSyncPartial: vi.fn(), markSyncFailed: vi.fn(), releaseClaim: vi.fn() };
   const connected = { importFitnessDay: vi.fn(async () => "created" as const), importNutritionDay: vi.fn(async () => "created" as const), importBodyMeasurement: vi.fn(async () => "created" as const) };
   const service = new IntegrationService(new SyntheticPersonContext(personId), store as unknown as IntegrationStore,
     { reconcile: vi.fn(async () => result), originalActivityFile: vi.fn() },

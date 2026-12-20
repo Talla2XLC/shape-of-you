@@ -86,6 +86,10 @@ export interface ProviderReadOptions {
   /** Wider transport dates for activity starts; final write ownership is checked separately. */
   readonly activityFromDate?: string;
   readonly activityToDate?: string;
+  /** Latest rolling weight date to request independently of the wellness window. */
+  readonly bodyMeasurementToDate?: string;
+  /** Current Person zone can corroborate an individual weigh-in's observed offset. */
+  readonly bodyMeasurementPersonTimezone?: string | null;
   /** Revalidates current consent/import policy before each external request. */
   readonly beforeRequest?: () => Promise<void>;
 }

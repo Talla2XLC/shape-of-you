@@ -158,6 +158,8 @@ Garmin goals не меняют утверждённые цели пользов�
   `T0` относится только к activity и её children. Fitness-age snapshot date
   отличается от `computedAt`: старый provider as-of не превращается в новое
   физическое измерение, его stale state виден consumer.
+  20 декабря 2026 года уточнено разделение границы владения и времени самого
+  измерения в [ADR локального времени Garmin](20261220-preserve-garmin-weigh-in-local-time.md).
 - Integration consent generation явно разрешает Recovery/Training/Physical State/
   Nutrition import с правдивым purpose. Добавить immutable typed
   `integrationImportScopes` к existing consent record; legacy integrations получают

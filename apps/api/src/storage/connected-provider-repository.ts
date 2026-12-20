@@ -5,6 +5,7 @@ import type { DatabaseContext } from "../database/context.js";
 import { integrationConnections, recoveryConnections, recoveryConsents, recoveryErasureRequests, weightMeasurements } from "../database/schema.js";
 import { integrationRecordAllowed, readIntegrationImportPolicy } from "./integration-cutover-policy.js";
 import { ensureSourceReference, lockPersonEvidenceMutation, type DatabaseTransaction } from "./source-reference-repository.js";
+import { offsetMinutesAt } from "../domain/date-context.js";
 /** Captured integration generation required by every connected-domain mutation. */
 export interface ConnectedProviderConnection {
     readonly id: string;
@@ -112,7 +113,7 @@ export class ConnectedProviderRepository {
         });
     }
     private async current(tx: DatabaseTransaction, table: string, connection: ConnectedProviderConnection, identity: string, byIdentity: boolean): Promise<Raw | undefined> {
-        const rows = await tx.execute(sql `select c.*${table === "connected_daily_fitness" ? sql`,c.fitness_age_as_of::text as fitness_age_as_of` : sql``} from ${sql.identifier(table)} c where c.person_id=${connection.personId} and c.provider=${connection.providerKey} and ${byIdentity ? sql `c.source_identity=${identity}` : sql `c.local_date=${identity}::date`} and not exists(select 1 from ${sql.identifier(table)} successor where successor.supersedes_id=c.id) order by c.created_at desc limit 1`);
+        const rows = await tx.execute(sql `select c.*${table === "connected_daily_fitness" ? sql`,c.fitness_age_as_of::text as fitness_age_as_of` : sql``}${byIdentity ? sql`,c.local_date::text as local_date` : sql``} from ${sql.identifier(table)} c where c.person_id=${connection.personId} and c.provider=${connection.providerKey} and ${byIdentity ? sql `c.source_identity=${identity}` : sql `c.local_date=${identity}::date`} and not exists(select 1 from ${sql.identifier(table)} successor where successor.supersedes_id=c.id) order by c.created_at desc limit 1`);
         return rows.rows[0];
     }
     private async publish(tx: DatabaseTransaction, table: string, connection: ConnectedProviderConnection, record: {
@@ -143,18 +144,24 @@ export class ConnectedProviderRepository {
             await lockPersonEvidenceMutation(tx, connection.personId);
             if (!await connectedImportAllowed(tx, connection, "physical_state", record.localDate, record.measuredAt))
                 return "stopped";
-            const policy = await readIntegrationImportPolicy(tx, connection.id, connection.consentId);
-            record = { ...record, localDate: record.measuredAt ? dateInZone(record.measuredAt, policy?.timezone ?? record.timezone) : record.localDate, timezone: record.measuredAt ? policy?.timezone ?? record.timezone : record.timezone };
             const prior = await this.current(tx, "body_composition_observations", connection, record.identity, true);
+            const currentWeight = (await tx.select().from(weightMeasurements).where(and(eq(weightMeasurements.personId, connection.personId), eq(weightMeasurements.integrationSourceIdentity, `${connection.providerKey}:${checksum(record.identity)}`), sql `not exists(select 1 from weight_measurements successor where successor.supersedes_id=${weightMeasurements.id})`)).orderBy(sql `${weightMeasurements.createdAt} desc`).limit(1))[0];
+            // Admission already used the cutover snapshot. Stored time follows the measurement evidence.
+            const priorTime = prior ? { measuredAt: databaseInstant(prior.measured_at), localDate: String(prior.local_date), timezone: String(prior.timezone) }
+                : currentWeight ? { measuredAt: currentWeight.measuredAt?.toISOString() ?? null, localDate: currentWeight.localDate, timezone: currentWeight.timezone } : undefined;
+            record = preserveCompatibleBodyTime(record, priorTime);
             let weightId: string | null = null;
             let weightOutcome: ConnectedImportOutcome = "unchanged";
-            if (record.weightKg !== null) {
-                if (!Number.isFinite(record.weightKg) || record.weightKg < 0.5 || record.weightKg > 700)
+            // A partial composition response cannot unlink or fabricate weight for the same measurement.
+            const existingWeightKg = currentWeight && (currentWeight.measuredAt?.toISOString() ?? null) === record.measuredAt
+                ? Number(currentWeight.weightKg) : null;
+            const weightKg = record.weightKg ?? existingWeightKg;
+            if (weightKg !== null) {
+                if (!Number.isFinite(weightKg) || weightKg < 0.5 || weightKg > 700)
                     throw Error("Invalid provider weight measurement");
-                const canonicalKg = Number(record.weightKg.toFixed(3));
-                record = {...record,weightKg:canonicalKg,measuredAt:record.measuredAt === null ? null : new Date(record.measuredAt).toISOString()};
-                const rows = await tx.select().from(weightMeasurements).where(and(eq(weightMeasurements.personId, connection.personId), eq(weightMeasurements.integrationSourceIdentity, `${connection.providerKey}:${checksum(record.identity)}`), sql `not exists(select 1 from weight_measurements successor where successor.supersedes_id=${weightMeasurements.id})`)).orderBy(sql `${weightMeasurements.createdAt} desc`).limit(1);
-                const current = rows[0];
+                const canonicalKg = Number(weightKg.toFixed(3));
+                record = {...record,weightKg:canonicalKg};
+                const current = currentWeight;
                 if (current && Number(current.weightKg) === record.weightKg && (current.measuredAt?.toISOString() ?? null) === record.measuredAt && current.localDate === record.localDate && current.timezone === record.timezone)
                     weightId = current.id;
                 else {
@@ -220,4 +227,22 @@ export class ConnectedProviderRepository {
 function databaseInstant(value: unknown): string | null {
     if (value instanceof Date) return value.toISOString();
     return typeof value === "string" ? new Date(value).toISOString() : null;
+}
+
+function preserveCompatibleBodyTime(record: ProviderBodyMeasurementRecord, prior?: Pick<ProviderBodyMeasurementRecord, "measuredAt" | "localDate" | "timezone">): ProviderBodyMeasurementRecord {
+    const measuredAt = record.measuredAt === null ? null : new Date(record.measuredAt).toISOString();
+    const localDate = measuredAt === null ? record.localDate : dateInZone(measuredAt, record.timezone);
+    const normalized = { ...record, measuredAt, localDate };
+    if (!prior || prior.measuredAt !== measuredAt)
+        return normalized;
+    if (measuredAt === null)
+        return prior.localDate === localDate ? { ...normalized, timezone: prior.timezone } : normalized;
+    // A compatible historical zone remains stable when the current profile changes.
+    const priorOffset = offsetMinutesAt(measuredAt, prior.timezone);
+    if (priorOffset === null || dateInZone(measuredAt, prior.timezone) !== prior.localDate)
+        return normalized;
+    const compatible = record.observedOffsetMinutes !== undefined
+        ? priorOffset === record.observedOffsetMinutes && prior.localDate === localDate
+        : record.providerCalendarDate === undefined || prior.localDate === record.providerCalendarDate;
+    return compatible ? { ...normalized, localDate: prior.localDate, timezone: prior.timezone } : normalized;
 }

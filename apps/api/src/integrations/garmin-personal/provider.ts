@@ -104,6 +104,8 @@ export class GarminPersonalProvider {
     const activityFromDate = options?.activityFromDate ?? fromDate;
     const activityToDate = options?.activityToDate ?? toDate;
     const activityDates = dateRange(activityFromDate, activityToDate);
+    const bodyMeasurementToDate = options?.bodyMeasurementToDate ?? toDate;
+    const bodyMeasurementDates = dateRange(fromDate, bodyMeasurementToDate);
     const deadline = Date.now() + 45_000;
     await options?.beforeRequest?.();
     const token = await this.token(apiKey, scope);
@@ -168,12 +170,12 @@ export class GarminPersonalProvider {
     let weighIns: ReturnType<typeof bodyMeasurements> = [];
     try {
       try {
-        const weightResponse = await get(`/weight-service/weight/all/${fromDate}/${toDate}`);
-        weighIns = bodyMeasurements(weightResponse, dates, timezone);
+        const weightResponse = await get(`/weight-service/weight/all/${fromDate}/${bodyMeasurementToDate}`);
+        weighIns = bodyMeasurements(weightResponse, bodyMeasurementDates, timezone, options?.bodyMeasurementPersonTimezone);
       } catch (error) {
         if (!(error instanceof IntegrationProviderError) || !["provider_unavailable", "provider_response_invalid"].includes(error.failureCode)) throw error;
-        const weightResponse = await get(`/weight-service/weight/range/${fromDate}/${toDate}?includeAll=true`);
-        weighIns = bodyMeasurements(weightResponse, dates, timezone);
+        const weightResponse = await get(`/weight-service/weight/range/${fromDate}/${bodyMeasurementToDate}?includeAll=true`);
+        weighIns = bodyMeasurements(weightResponse, bodyMeasurementDates, timezone, options?.bodyMeasurementPersonTimezone);
       }
     } catch (error) {
       if (!(error instanceof IntegrationProviderError) || !["provider_unavailable", "provider_timeout", "provider_response_invalid"].includes(error.failureCode)) throw error;

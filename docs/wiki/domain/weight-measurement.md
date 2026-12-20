@@ -19,7 +19,7 @@ instant or local-date precision, typed provenance, and stable dedupe identity.
 ## Content
 
 Fields include UUID, Person, temporal precision, nullable measured instant,
-local date, IANA timezone,
+local date, IANA timezone (or an observed fixed offset for imported Garmin weigh-ins),
 `weightKg`, SourceReference, dedupe key, nullable confidence, optional
 supersession/correction reason, and creation time.
 

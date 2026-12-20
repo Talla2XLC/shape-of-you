@@ -171,7 +171,9 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
         }
       }
       const fitBudget = { remaining: maxFitDownloadsPerPass };
-      const rolling = rollingFrom > rollingUntil ? { changed: false, complete: true } : await this.reconcileRange(connection, token, rollingFrom, rollingUntil, fitBudget);
+      const latestBodyDate = dateAtTimezone(today.toISOString(), "+14:00");
+      const bodyMeasurementToDate = this.context.providerKey === "garmin_personal" && policy?.role !== "source" && latestBodyDate > rollingUntil ? latestBodyDate : undefined;
+      const rolling = rollingFrom > rollingUntil ? { changed: false, complete: true } : await this.reconcileRange(connection, token, rollingFrom, rollingUntil, fitBudget, bodyMeasurementToDate);
       if (rollingFrom <= rollingUntil) await this.training.reconcileRecentActivityLinks(connection.personId,
         policy ? addDays(rollingFrom, -2) : rollingFrom, policy ? addDays(rollingUntil, 2) : rollingUntil);
       if (rolling.complete) {
@@ -240,18 +242,21 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
     token: string,
     oldest: string,
     newest: string,
-    fitBudget: { remaining: number }
+    fitBudget: { remaining: number },
+    bodyMeasurementToDate?: string
   ): Promise<{ readonly changed: boolean; readonly complete: boolean }> {
     const policy = await this.store!.importPolicy?.(connection.id, connection.consentId) ?? null;
     const beforeRequest = this.store!.assertReadAllowed ? async () => {
       if (!await this.store!.assertReadAllowed!(connection.id, connection.consentId)) throw new IntegrationProviderError("cutover_source_stopped");
     } : undefined;
-    const options = policy || beforeRequest ? { ...(beforeRequest ? { beforeRequest } : {}),
-      ...(policy ? { activityFromDate: addDays(oldest, -2), activityToDate: addDays(newest, 2) } : {}) } : undefined;
+    let timezone = this.context.providerKey === "garmin_personal" ? await this.store!.personTimezone(connection.personId) : undefined;
+    const options = policy || beforeRequest || timezone !== undefined || bodyMeasurementToDate !== undefined ? { ...(beforeRequest ? { beforeRequest } : {}),
+      ...(policy ? { activityFromDate: addDays(oldest, -2), activityToDate: addDays(newest, 2) } : {}),
+      ...(timezone !== undefined ? { bodyMeasurementPersonTimezone: timezone } : {}),
+      ...(bodyMeasurementToDate !== undefined ? { bodyMeasurementToDate } : {}) } : undefined;
     const result = await this.provider!.reconcile(token, oldest, newest, `${connection.id}:${connection.consentId}`, options);
     if ((result.connectedDays?.length || result.bodyMeasurements?.length) && !this.connectedData) throw new IntegrationProviderError("provider_unavailable");
     let changed = false;
-    let timezone: string | null | undefined;
     for (const wellness of result.wellness) {
       if (!admitted(policy, wellness.localDate)) continue;
       changed = await this.importWellness(connection, wellness) || changed;
@@ -263,7 +268,7 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       if (day.nutrition) { const outcome = await this.connectedData!.importNutritionDay(connectedOwner, day); changed = outcome === "created" || outcome === "corrected" || changed; }
     }
     for (const measurement of result.bodyMeasurements ?? []) {
-      // Physical measurements use the snapshot policy timezone/date boundary, never the activity instant fence.
+      // The snapshot timezone decides ownership only. The record carries its measured local time.
       const date = measurement.measuredAt && policy ? dateAtTimezone(measurement.measuredAt, policy.timezone) : measurement.localDate;
       if (!admitted(policy, date)) continue;
       const outcome = await this.connectedData!.importBodyMeasurement(connectedOwner, measurement);

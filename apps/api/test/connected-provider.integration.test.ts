@@ -275,6 +275,48 @@ describe("typed connected provider domains", () => {
         expect(await f.repo.importBodyMeasurement(f.connection, { ...body(), localDate: "2026-11-20", measuredAt: "2026-11-20T21:00:00.000Z" })).toBe("created");
         expect(await f.repo.listBodyComposition(f.connection.personId)).toMatchObject([{ localDate: "2026-11-21" }]);
     });
+    it("repairs both physical facts from observed time and retains Moscow history through travel", async () => {
+        const f = await fixture();
+        await db.pool.query("insert into integration_cutovers(person_id,target_connection_id,target_recovery_connection_id,target_consent_id,starts_on,timezone,starts_at,source_drains_until,state,activated_at,capability_version,dedupe_key) values($1,$2,$3,$4,'2026-11-21','Europe/Belgrade','2026-11-20T23:00:00Z','2026-12-04T23:00:00Z','active',now(),'synthetic',$5)", [f.connection.personId, f.connection.id, f.recoveryConnectionId, f.connection.consentId, randomUUID()]);
+        const measuredAt = "2026-11-21T22:30:00.000Z";
+        const legacy = { ...body(measuredAt), measuredAt, localDate: "2026-11-21", timezone: "Europe/Belgrade" };
+        const moscow = { ...legacy, localDate: "2026-11-22", timezone: "Europe/Moscow", observedOffsetMinutes: 180, providerCalendarDate: "2026-11-22" };
+        expect(await f.repo.importBodyMeasurement(f.connection, legacy)).toBe("created");
+        const original = (await f.repo.listBodyComposition(f.connection.personId))[0]!;
+        expect(await f.repo.importBodyMeasurement(f.connection, { ...moscow, weightKg: null })).toBe("corrected");
+        expect(await f.repo.importBodyMeasurement(f.connection, moscow)).toBe("unchanged");
+        expect(await f.repo.importBodyMeasurement(f.connection, { ...moscow, timezone: "+03:00" })).toBe("unchanged");
+        expect(await f.repo.importBodyMeasurement(f.connection, { ...legacy, localDate: "2026-11-22", timezone: "Asia/Bangkok" })).toBe("unchanged");
+        const current = (await f.repo.listBodyComposition(f.connection.personId))[0]!;
+        expect(current).toMatchObject({ measuredAt, localDate: "2026-11-22", timezone: "Europe/Moscow", supersedesId: original.id });
+        const weights = await db.pool.query("select id, measured_at, local_date::text as local_date, timezone, supersedes_id from weight_measurements where person_id=$1 order by created_at", [f.connection.personId]);
+        expect(weights.rows).toHaveLength(2);
+        expect(weights.rows[1]).toMatchObject({ id: current.weightMeasurementId, measured_at: new Date(measuredAt), local_date: "2026-11-22", timezone: "Europe/Moscow", supersedes_id: weights.rows[0].id });
+
+        const before = { ...body("before"), measuredAt: "2026-11-20T22:30:00.000Z", localDate: "2026-11-21", timezone: "Asia/Bangkok", observedOffsetMinutes: 420 };
+        expect(await f.repo.importBodyMeasurement(f.connection, before)).toBe("stopped");
+        const thaiInstant = "2026-11-22T18:30:00.000Z";
+        const thai = { ...body(thaiInstant), measuredAt: thaiInstant, localDate: "2026-11-23", timezone: "Asia/Bangkok", observedOffsetMinutes: 420 };
+        expect(await f.repo.importBodyMeasurement(f.connection, thai)).toBe("created");
+        expect(await f.repo.listBodyComposition(f.connection.personId)).toMatchObject([
+            { measuredAt: thaiInstant, localDate: "2026-11-23", timezone: "Asia/Bangkok" },
+            { measuredAt, localDate: "2026-11-22", timezone: "Europe/Moscow" }
+        ]);
+    });
+    it("repairs an existing weight-only record without creating composition or duplicates", async () => {
+        const f = await fixture();
+        const measuredAt = "2026-11-21T22:30:00.000Z";
+        const legacy = { ...body(measuredAt), measuredAt, localDate: "2026-11-21", timezone: "Europe/Belgrade", composition: null };
+        const corrected = { ...legacy, localDate: "2026-11-22", timezone: "Europe/Moscow", observedOffsetMinutes: 180 };
+        expect(await f.repo.importBodyMeasurement(f.connection, legacy)).toBe("created");
+        expect(await f.repo.importBodyMeasurement(f.connection, corrected)).toBe("corrected");
+        expect(await f.repo.importBodyMeasurement(f.connection, { ...corrected, timezone: "+03:00" })).toBe("unchanged");
+        expect(await f.repo.listBodyComposition(f.connection.personId)).toEqual([]);
+        expect((await db.pool.query("select timezone, local_date::text as local_date, measured_at from weight_measurements where person_id=$1 order by created_at", [f.connection.personId])).rows).toEqual([
+            { timezone: "Europe/Belgrade", local_date: "2026-11-21", measured_at: new Date(measuredAt) },
+            { timezone: "Europe/Moscow", local_date: "2026-11-22", measured_at: new Date(measuredAt) }
+        ]);
+    });
     it("blocks late writes on erasure and replay deletes all owned new facts, preserving manual weights", async () => {
         const f = await fixture();
         await f.repo.importFitnessDay(f.connection, day());
