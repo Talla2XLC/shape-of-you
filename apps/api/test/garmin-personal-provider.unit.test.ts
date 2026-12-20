@@ -67,6 +67,25 @@ describe("Garmin Personal API transport", () => {
     expect(request.mock.calls.some(([url]) => String(url).includes("/weight/range/"))).toBe(false);
   });
 
+  it.each(["all", "range"])("reads the next local weigh-in day via %s without extending wellness dates", async route => {
+    const utc = Date.parse("2026-12-24T18:30:00Z");
+    const measurement = { timestampGMT: utc, date: utc + 7 * 3600000, calendarDate: "2026-12-25", weight: 80000 };
+    const request = fake(url => {
+      if (url.pathname.includes("/weight/all/")) return route === "all" ? json([measurement]) : new Response(null, { status: 400 });
+      if (url.pathname.includes("/weight/range/")) return json({ dailyWeightSummaries: [{ summaryDate: "2026-12-25", numOfWeightEntries: 1, allWeightMetrics: [measurement] }] });
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-24", "2026-12-24", "scope", {
+      bodyMeasurementToDate: "2026-12-25", bodyMeasurementPersonTimezone: "Asia/Bangkok"
+    });
+    expect(result.incomplete).toBe(false);
+    expect(result.bodyMeasurements).toMatchObject([{ measuredAt: "2026-12-24T18:30:00.000Z", localDate: "2026-12-25", timezone: "Asia/Bangkok", weightKg: 80 }]);
+    const urls = request.mock.calls.map(([url]) => new URL(String(url)));
+    expect(urls.filter(url => url.pathname.includes("/weight-service/")).every(url => url.pathname.endsWith("/2026-12-24/2026-12-25"))).toBe(true);
+    expect(urls.find(url => url.pathname.endsWith("/dailysummaries"))?.searchParams.get("endDate")).toBe("2026-12-24");
+    expect(urls.filter(url => url.pathname.endsWith("/dailySleep")).map(url => url.searchParams.get("date"))).toEqual(["2026-12-24"]);
+  });
+
   it.each(["object", "array"])("accepts the %s Fitness Age DTO while retaining stale source as-of", async shape => {
     const age = { fitnessAge: 32, achievableFitnessAge: 30, lastUpdated: "2026-10-15T12:00:00Z" };
     const request = fake(url => url.pathname.includes("/fitnessage-service/") ? json(shape === "object" ? age : [age]) : undefined);

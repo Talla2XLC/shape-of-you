@@ -1,6 +1,7 @@
 import type { MetricObservationDetail, ProviderConnectedDayRecord, ProviderBodyMeasurementRecord, SleepObservationDetail } from "@shape-of-you/contracts";
 import type { ProviderWellnessRecord } from "../provider.js";
 import { IntegrationProviderError } from "../provider.js";
+import { offsetMinutesAt } from "../../domain/date-context.js";
 
 type Row = Record<string, unknown>;
 /** Validates a JSON object without retaining provider payloads in errors. */
@@ -149,7 +150,7 @@ export function nutritionIntake(value: unknown, date: string): Exclude<NonNullab
   return hasFood || Object.values(values).some((v) => v !== null && v > 0) ? values : null;
 }
 /** Normalizes individual Garmin weigh-ins from the list or includeAll range response. Rejects malformed batches before publication. */
-export function bodyMeasurements(value: unknown, dates: readonly string[], timezone: string | null): readonly ProviderBodyMeasurementRecord[] {
+export function bodyMeasurements(value: unknown, dates: readonly string[], timezone: string | null, personTimezone: string | null = null): readonly ProviderBodyMeasurementRecord[] {
   if (value == null) return [];
   let measurements: unknown[];
   if (Array.isArray(value)) {
@@ -166,12 +167,12 @@ export function bodyMeasurements(value: unknown, dates: readonly string[], timez
       return allWeightMetrics;
     });
   }
-  if (measurements.length > 10000 || (measurements.length > 0 && timezone === null)) invalid();
-  if (timezone === null) return [];
+  if (measurements.length > 10000) invalid();
   const seen = new Set<string>();
   return measurements.flatMap((raw) => {
     const row = record(raw), measuredAt = row.timestampGMT == null ? null : instant(row.timestampGMT);
-    const localDate = measuredAt ? localDateAt(measuredAt, timezone) : row.calendarDate;
+    const timing = bodyMeasurementTime(row, measuredAt, timezone, personTimezone);
+    const { localDate } = timing;
     if (typeof localDate !== "string" || !dates.includes(localDate)) invalid();
     // Both Personal API weight endpoints returned masses in grams in the live Index S2 verification.
     const weightGrams = numeric(row.weight, 500, 700_000);
@@ -188,8 +189,35 @@ export function bodyMeasurements(value: unknown, dates: readonly string[], timez
     if (weightKg === null && !hasComposition) return [];
     const identity = measuredAt ?? `date:${localDate}`;
     if (seen.has(identity)) invalid(); seen.add(identity);
-    return [{ identity, localDate, timezone, measuredAt, weightKg, composition: hasComposition ? composition : null }];
+    return [{ identity, ...timing, measuredAt, weightKg, composition: hasComposition ? composition : null }];
   });
+}
+
+function bodyMeasurementTime(row: Row, measuredAt: string | null, timezone: string | null, personTimezone: string | null): Pick<ProviderBodyMeasurementRecord, "localDate" | "timezone" | "observedOffsetMinutes" | "providerCalendarDate"> {
+  const providerCalendarDate = row.calendarDate == null ? undefined : row.calendarDate;
+  if (providerCalendarDate !== undefined && typeof providerCalendarDate !== "string") invalid();
+  const zones = [timezone, personTimezone].filter((zone): zone is string => zone !== null);
+  if (measuredAt !== null && row.date != null) {
+    if (typeof row.date !== "number") invalid();
+    // Garmin encodes the wall clock as epoch milliseconds alongside the actual GMT instant.
+    const wall = instant(row.date);
+    const offset = (row.date - Date.parse(measuredAt)) / 60_000;
+    const localDate = wall.slice(0, 10);
+    if (!Number.isInteger(offset) || offset < -12 * 60 || offset > 14 * 60 ||
+        (providerCalendarDate !== undefined && providerCalendarDate !== localDate)) invalid();
+    const matchingZone = zones.find((zone) => offsetMinutesAt(measuredAt, zone) === offset);
+    const absolute = Math.abs(offset);
+    const fixedOffset = `${offset < 0 ? "-" : "+"}${String(Math.floor(absolute / 60)).padStart(2, "0")}:${String(absolute % 60).padStart(2, "0")}`;
+    return { localDate, timezone: matchingZone ?? (offset === 0 ? "UTC" : fixedOffset), observedOffsetMinutes: offset,
+      ...(providerCalendarDate !== undefined ? { providerCalendarDate } : {}) };
+  }
+  const zone = measuredAt && providerCalendarDate
+    ? zones.find((candidate) => localDateAt(measuredAt, candidate) === providerCalendarDate)
+    : zones[0];
+  if (zone === undefined) invalid();
+  const localDate = measuredAt ? localDateAt(measuredAt, zone) : providerCalendarDate;
+  if (localDate === undefined || (providerCalendarDate !== undefined && providerCalendarDate !== localDate)) invalid();
+  return { localDate, timezone: zone, ...(providerCalendarDate !== undefined ? { providerCalendarDate } : {}) };
 }
 
 function bodyCompositionPercentage(value: unknown): number | null {

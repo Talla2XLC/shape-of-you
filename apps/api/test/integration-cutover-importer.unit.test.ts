@@ -56,6 +56,7 @@ function harness(importPolicy: IntegrationImportPolicy, result: ProviderReconcil
   const decrypt = vi.spyOn(cipher, "decrypt");
   const mocks = {
     importPolicy: vi.fn(async () => importPolicy),
+    personTimezone: vi.fn(async () => "Europe/Moscow"),
     assertReadAllowed: vi.fn(async () => true),
     markSyncSucceeded: vi.fn(async () => {}),
     markSyncPartial: vi.fn(async () => {}),
@@ -182,11 +183,24 @@ describe("date-bounded Garmin cutover importer", () => {
       expect(call[2] >= startsOn).toBe(true);
     }
     expect(h.reconcile.mock.calls[3]?.[4]).toEqual({
-      beforeRequest: expect.any(Function), activityFromDate: "2026-11-19", activityToDate: "2026-11-24"
+      beforeRequest: expect.any(Function), activityFromDate: "2026-11-19", activityToDate: "2026-11-24", bodyMeasurementPersonTimezone: "Europe/Moscow"
     });
     expect(h.mocks.markHistoricalWindowSucceeded).toHaveBeenLastCalledWith(h.connection.id, expect.any(String), startsOn, true);
     expect(h.mocks.assertReadAllowed).toHaveBeenCalledTimes(4);
     expect(h.mocks.markHistoricalImportFailed).not.toHaveBeenCalled();
+    expect(h.mocks.markSyncFailed).not.toHaveBeenCalled();
+  });
+
+  it("extends only rolling weight transport across the travel-day boundary", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-12-24T18:30:00.000Z");
+    const h = harness(policy("target", { state: "active", timezone: "Europe/Belgrade" }));
+    h.mocks.personTimezone.mockResolvedValue("Asia/Bangkok");
+    await h.service.reconcileConnection({ ...h.connection, historicalImportStatus: "running" });
+    expect(h.reconcile).toHaveBeenCalledTimes(2);
+    expect(h.reconcile.mock.calls[0]?.[2]).toBe("2026-12-24");
+    expect(h.reconcile.mock.calls[0]?.[4]).toMatchObject({ bodyMeasurementToDate: "2026-12-25", bodyMeasurementPersonTimezone: "Asia/Bangkok" });
+    expect(h.reconcile.mock.calls[1]?.[4]).not.toHaveProperty("bodyMeasurementToDate");
     expect(h.mocks.markSyncFailed).not.toHaveBeenCalled();
   });
 

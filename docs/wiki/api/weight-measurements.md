@@ -21,6 +21,12 @@ and explicit correction history using shared runtime/OpenAPI schemas.
 Garmin Personal API weigh-ins provide weight, skeletal muscle mass and bone
 mass in grams. The adapter converts these to canonical kilograms with 0.001 kg
 precision and preserves actual measurement time when known. Date-only measurements retain null time.
+Timed Garmin records derive their local date and offset from the paired source
+timestamps when available. They retain a matching IANA zone or an explicit
+`±HH:mm` offset. Existing compatible measurement times remain stable across
+profile timezone changes. Cutover admission uses its immutable timezone,
+independently of the stored measurement time. See the
+[Garmin measurement timezone ADR](../../adr/20261220-preserve-garmin-weigh-in-local-time.md).
 Imported ownership is fenced to connection/consent and erasure; manual facts
 retain their existing lifecycle. `GET /v1/connected-data/body-composition` and
 readonly MCP `list_body_composition_observations` expose typed composition with

@@ -85,6 +85,10 @@ export interface ProviderBodyMeasurementRecord {
     readonly localDate: string;
     readonly timezone: string;
     readonly measuredAt: string | null;
+    /** Offset corroborated by the provider's paired UTC and wall-clock timestamps. */
+    readonly observedOffsetMinutes?: number;
+    /** Explicit provider calendar date, when one was delivered. */
+    readonly providerCalendarDate?: string;
     readonly weightKg: number | null;
     readonly composition: BodyCompositionValues | null;
 }

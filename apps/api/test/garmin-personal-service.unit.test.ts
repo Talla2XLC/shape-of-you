@@ -15,7 +15,7 @@ const result = { wellness: [], activities: [], connectedDays: [day], bodyMeasure
 
 function harness(output: ProviderReconciliation & { externalUserId: string | null } = result, writer = true) {
   const store = { claimDue: vi.fn(async () => connection), bindExternalIdentity: vi.fn(async () => true),
-    assertReadAllowed: vi.fn(async () => true), markSyncSucceeded: vi.fn(), markSyncPartial: vi.fn(), markSyncFailed: vi.fn(), releaseClaim: vi.fn(), recordInbox: vi.fn() };
+    personTimezone: vi.fn(async () => "Europe/Moscow"), assertReadAllowed: vi.fn(async () => true), markSyncSucceeded: vi.fn(), markSyncPartial: vi.fn(), markSyncFailed: vi.fn(), releaseClaim: vi.fn(), recordInbox: vi.fn() };
   const connected = { importFitnessDay: vi.fn(async () => "created" as const), importNutritionDay: vi.fn(async () => "created" as const), importBodyMeasurement: vi.fn(async () => "created" as const) };
   const createObservation = vi.fn();
   const service = new GarminPersonalService(new SyntheticPersonContext(personId), { createObservation } as unknown as RecoveryStore,

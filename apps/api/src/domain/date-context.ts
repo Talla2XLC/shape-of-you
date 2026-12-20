@@ -27,3 +27,16 @@ export function assertIanaTimezone(value: string): void {
     throw new DomainValidationError("timezone must be a valid IANA timezone");
   }
 }
+
+/** Returns the offset in whole minutes at the given instant, including DST. */
+export function offsetMinutesAt(instant: string, timezone: string): number | null {
+  try {
+    const offset = new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: "longOffset" })
+      .formatToParts(new Date(instant)).find((part) => part.type === "timeZoneName")?.value;
+    if (offset === "GMT") return 0;
+    const match = /^GMT([+-])(\d{2}):(\d{2})$/.exec(offset ?? "");
+    return match ? (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) : null;
+  } catch {
+    return null;
+  }
+}
