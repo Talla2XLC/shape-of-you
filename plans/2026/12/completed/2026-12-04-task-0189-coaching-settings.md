@@ -3,7 +3,7 @@
 Оператор утвердил план и
 [ADR](../../../../docs/adr/20261204-evolve-person-coaching-settings.md)
 4 декабря 2026 года в чате Codex.
-Рабочее дерево — `/Users/MmM/WebstormProjects/shape-of-you`.
+Рабочее дерево — основной checkout Shape of You.
 
 ## Работы
 

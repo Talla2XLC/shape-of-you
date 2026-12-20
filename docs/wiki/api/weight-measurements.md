@@ -18,14 +18,15 @@ and explicit correction history using shared runtime/OpenAPI schemas.
 
 ## Content
 
-Garmin weight uses documented kilograms, canonical 0.001 kg precision and
-actual measurement time when known. Date-only measurements retain null time.
+Garmin Personal API weigh-ins provide weight, skeletal muscle mass and bone
+mass in grams. The adapter converts these to canonical kilograms with 0.001 kg
+precision and preserves actual measurement time when known. Date-only measurements retain null time.
 Imported ownership is fenced to connection/consent and erasure; manual facts
 retain their existing lifecycle. `GET /v1/connected-data/body-composition` and
 readonly MCP `list_body_composition_observations` expose typed composition with
 provenance, without creating a weight when only composition is present.
 The Garmin adapter maps BMI and available body fat and water percentages.
-Muscle and bone mass remain unknown until their Personal API units are verified.
+Missing or zero composition masses and percentages remain unknown.
 The adapter reads individual records from `weight/all` and uses the official
 `weight/range?includeAll=true` route if the list is unavailable or invalid.
 An empty successful list needs no fallback. Range averages and adjacent

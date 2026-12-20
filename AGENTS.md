@@ -16,8 +16,10 @@ rules below.
 ## IDE-Visible Primary Working Tree
 
 - Make every source-code, test, plan, ADR, and canonical documentation change
-  directly in `/Users/MmM/WebstormProjects/shape-of-you`, which is the primary
-  working tree opened by the operator in the IDE.
+  directly in the registered primary Shape of You working tree opened by the
+  operator in the IDE. Resolve its location from the local workspace configuration.
+- Keep operator-specific absolute filesystem paths out of tracked repository
+  files. Use repository-relative paths or portable configuration references.
 - Do not implement or retain project changes in `.codex/worktrees/**` or any
   other hidden or secondary Git worktree.
 - If a Codex session starts in a generated secondary worktree, stop before the
