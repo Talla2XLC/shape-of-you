@@ -173,14 +173,15 @@ export function bodyMeasurements(value: unknown, dates: readonly string[], timez
     const row = record(raw), measuredAt = row.timestampGMT == null ? null : instant(row.timestampGMT);
     const localDate = measuredAt ? localDateAt(measuredAt, timezone) : row.calendarDate;
     if (typeof localDate !== "string" || !dates.includes(localDate)) invalid();
-    const weightKg = numeric(row.weight, 0.5, 700);
+    // Both Personal API weight endpoints returned masses in grams in the live Index S2 verification.
+    const weightGrams = numeric(row.weight, 500, 700_000);
+    const weightKg = weightGrams === null ? null : weightGrams / 1_000;
     // Garmin's range averages describe both fields as percentages. A zero is not a usable body-composition reading.
-    // The individual DTO does not specify the units for muscle and bone mass.
     const composition = {
       bodyFatPercent: bodyCompositionPercentage(row.bodyFat),
       bodyWaterPercent: bodyCompositionPercentage(row.bodyWater),
-      muscleMassKg: null,
-      boneMassKg: null,
+      muscleMassKg: bodyCompositionMassKg(row.muscleMass),
+      boneMassKg: bodyCompositionMassKg(row.boneMass),
       bmi: numeric(row.bmi, 0, 200)
     };
     const hasComposition = Object.values(composition).some((item) => item !== null);
@@ -193,6 +194,10 @@ export function bodyMeasurements(value: unknown, dates: readonly string[], timez
 
 function bodyCompositionPercentage(value: unknown): number | null {
   return typeof value === "number" && value > 0 && value <= 100 ? value : null;
+}
+
+function bodyCompositionMassKg(value: unknown): number | null {
+  return typeof value === "number" && value > 0 && value <= 700_000 ? value / 1_000 : null;
 }
 
 function invalid(): never { throw new IntegrationProviderError("provider_response_invalid"); }

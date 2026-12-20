@@ -28,23 +28,24 @@ function fake(overrides: (url: URL, init: RequestInit | undefined) => Response |
 }
 
 describe("Garmin Personal API transport", () => {
-  it("reads individual weigh-ins from the official range endpoint when the list is unavailable", async () => {
+  it.each(["all", "range"])("normalizes individual Garmin weigh-ins through the %s route", async route => {
     const date = "2026-11-01";
-    const first = { timestampGMT: Date.parse(`${date}T06:00:00Z`), weight: 80, bodyFat: 20, bodyWater: 55 };
-    const second = { timestampGMT: Date.parse(`${date}T18:00:00Z`), weight: 81, bmi: 24 };
+    const first = { timestampGMT: Date.parse(`${date}T06:00:00Z`), weight: 80000, bmi: 24, bodyFat: 20, bodyWater: 55, muscleMass: 42000, boneMass: 3000 };
+    const second = { timestampGMT: Date.parse(`${date}T18:00:00Z`), weight: 81000, bmi: 24 };
     const request = fake(url => {
-      if (url.pathname.includes("/weight/all/")) return new Response(null, { status: 400 });
+      if (url.pathname.includes("/weight/all/")) return route === "all" ? json([first, second]) : new Response(null, { status: 400 });
       if (!url.pathname.includes("/weight/range/")) return undefined;
       expect(url.searchParams.get("includeAll")).toBe("true");
       return json({ dailyWeightSummaries: [{ summaryDate: date, numOfWeightEntries: 2, latestWeight: second, allWeightMetrics: [first, second] }],
-        totalAverage: { weight: 80.5 }, previousDateWeight: { weight: 78 } });
+        totalAverage: { weight: 80500 }, previousDateWeight: { weight: 78000 } });
     });
     const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
     expect(result.incomplete).toBe(false);
     expect(result.bodyMeasurements).toMatchObject([
-      { identity: `${date}T06:00:00.000Z`, weightKg: 80, composition: { bodyFatPercent: 20, bodyWaterPercent: 55 } },
-      { identity: `${date}T18:00:00.000Z`, weightKg: 81, composition: { bmi: 24 } }
+      { identity: `${date}T06:00:00.000Z`, weightKg: 80, composition: { bmi: 24, bodyFatPercent: 20, bodyWaterPercent: 55, muscleMassKg: 42, boneMassKg: 3 } },
+      { identity: `${date}T18:00:00.000Z`, weightKg: 81, composition: { bmi: 24, muscleMassKg: null, boneMassKg: null } }
     ]);
+    expect(request.mock.calls.some(([url]) => String(url).includes("/weight/range/"))).toBe(route === "range");
   });
 
   it.each([{ allWeightMetrics: undefined }, { allWeightMetrics: [] }])("leaves weigh-ins unpublished when the range omits declared records ($allWeightMetrics)", async ({ allWeightMetrics }) => {
