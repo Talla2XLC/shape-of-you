@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SyntheticPersonContext } from "../src/application/person-context.js";
 import { ConnectionCredentialCipher } from "../src/integrations/credential-cipher.js";
 import { IntegrationService } from "../src/integrations/integration.service.js";
+import { IntegrationProviderError } from "../src/integrations/provider.js";
 import type { ActiveIntegrationConnection, IntegrationImportPolicy, IntegrationStore } from "../src/integrations/integration-store.js";
 import type { HealthDataReader, ProviderActivityRecord, ProviderReconciliation, ProviderWellnessRecord } from "../src/integrations/provider.js";
 import type { RecoveryStore } from "../src/storage/recovery-repository.js";
@@ -68,6 +69,7 @@ function harness(importPolicy: IntegrationImportPolicy, result: ProviderReconcil
     markHistoricalImportFailed: vi.fn(async () => true),
     recordInbox: vi.fn<IntegrationStore["recordInbox"]>(async () => ({ state: "process" as const, receiptId: randomUUID() })),
     completeInbox: vi.fn(async () => true),
+    setActivityDetailsIssue: vi.fn(async () => true),
     recoveryFact: vi.fn(async () => null),
     linkRecoveryFact: vi.fn(async () => true)
   };
@@ -86,13 +88,66 @@ function harness(importPolicy: IntegrationImportPolicy, result: ProviderReconcil
     { reconcile, originalActivityFile },
     cipher,
     { createObservation } as unknown as RecoveryStore,
-    { importExternalActivity, reconcileRecentActivityLinks } as unknown as TrainingStore,
+    { importExternalActivity, importExternalActivityDetails: vi.fn(async () => false), reconcileRecentActivityLinks } as unknown as TrainingStore,
     { providerKey, historicalWindowDays: providerKey === "garmin_personal" ? 14 : 180 }
   );
   return { service, connection, mocks, reconcile, originalActivityFile, networkRequest, decrypt, createObservation, importExternalActivity, reconcileRecentActivityLinks };
 }
 
 describe("date-bounded Garmin cutover importer", () => {
+  it.each(["provider_timeout", "provider_rate_limited"] as const)("retains verified activities when a FIT download returns %s", async code => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-12-27T12:00:00Z");
+    const activities = ["100", "101"].map(id => ({
+      ...activity(id, "2026-12-26T10:00:00Z", "2026-12-26"), fileType: "fit" as const
+    }));
+    const h = harness(policy("target", { state: "active" }), { wellness: [], activities });
+    h.originalActivityFile.mockRejectedValueOnce(new IntegrationProviderError(code));
+    await h.service.reconcileConnection(h.connection);
+    expect(h.importExternalActivity).toHaveBeenCalledTimes(2);
+    expect(h.originalActivityFile).toHaveBeenCalledTimes(code === "provider_rate_limited" ? 1 : 2);
+    expect(h.mocks.completeInbox).toHaveBeenCalledTimes(code === "provider_rate_limited" ? 0 : 1);
+    expect(h.mocks.markSyncPartial).toHaveBeenCalledWith(h.connection.id, h.connection.consentId, true);
+    expect(h.mocks.markSyncFailed).not.toHaveBeenCalled();
+  });
+
+  it("keeps activity metadata and retries FIT and history after a provider throttle", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-12-27T12:00:00Z");
+    const run = { ...activity("100", "2026-12-26T10:00:00Z", "2026-12-26"), fileType: "fit" as const };
+    const h = harness(policy("target", { state: "active" }), {
+      wellness: [], activities: [run], incomplete: true, deferActivityFiles: true
+    });
+    await h.service.reconcileConnection({ ...h.connection, historicalImportStatus: "running" });
+    expect(h.importExternalActivity).toHaveBeenCalledOnce();
+    expect(h.mocks.markSyncPartial).toHaveBeenCalledWith(h.connection.id, h.connection.consentId, true);
+    expect(h.originalActivityFile).not.toHaveBeenCalled();
+    expect(h.mocks.completeInbox).not.toHaveBeenCalled();
+    expect(h.mocks.claimHistoricalWindow).not.toHaveBeenCalled();
+    h.reconcile.mockResolvedValueOnce({ wellness: [], activities: [run] });
+    await h.service.reconcileConnection(h.connection);
+    expect(h.originalActivityFile).toHaveBeenCalledOnce();
+    expect(h.mocks.completeInbox).toHaveBeenCalledOnce();
+    expect(h.mocks.markSyncSucceeded).toHaveBeenCalledOnce();
+    expect(h.mocks.markSyncFailed).not.toHaveBeenCalled();
+  });
+
+  it("retries the same historical window after a partial historical read", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-12-27T12:00:00Z");
+    const h = harness(policy("target", { state: "active" }));
+    const connection = { ...h.connection, historicalImportStatus: "running" as const, historicalCursorBefore: "2026-12-10" };
+    h.reconcile.mockResolvedValueOnce({ wellness: [], activities: [] })
+      .mockResolvedValueOnce({ wellness: [], activities: [], incomplete: true });
+    await h.service.reconcileConnection(connection);
+    expect(h.mocks.deferHistoricalWindow).toHaveBeenCalledOnce();
+    expect(h.mocks.markHistoricalWindowSucceeded).not.toHaveBeenCalled();
+    await h.service.reconcileConnection(connection);
+    expect(h.reconcile.mock.calls[3]?.slice(1, 3)).toEqual(["2026-11-26", "2026-12-09"]);
+    expect(h.reconcile.mock.calls[1]?.slice(1, 3)).toEqual(h.reconcile.mock.calls[3]?.slice(1, 3));
+    expect(h.mocks.markHistoricalWindowSucceeded).toHaveBeenCalledOnce();
+  });
+
   it("keeps the source tail fixed at D minus 14 through D minus 1 after activation, and partitions activities by their UTC start", async () => {
     vi.useFakeTimers();
     vi.setSystemTime("2026-11-27T22:00:00.000Z");
@@ -191,15 +246,16 @@ describe("date-bounded Garmin cutover importer", () => {
     expect(h.mocks.markSyncFailed).not.toHaveBeenCalled();
   });
 
-  it("extends only rolling weight transport across the travel-day boundary", async () => {
+  it.each(["Asia/Shanghai", "Asia/Bangkok"])("covers the new local day in %s without moving the history boundary", async timezone => {
     vi.useFakeTimers();
     vi.setSystemTime("2026-12-24T18:30:00.000Z");
     const h = harness(policy("target", { state: "active", timezone: "Europe/Belgrade" }));
-    h.mocks.personTimezone.mockResolvedValue("Asia/Bangkok");
+    h.mocks.personTimezone.mockResolvedValue(timezone);
     await h.service.reconcileConnection({ ...h.connection, historicalImportStatus: "running" });
     expect(h.reconcile).toHaveBeenCalledTimes(2);
-    expect(h.reconcile.mock.calls[0]?.[2]).toBe("2026-12-24");
-    expect(h.reconcile.mock.calls[0]?.[4]).toMatchObject({ bodyMeasurementToDate: "2026-12-25", bodyMeasurementPersonTimezone: "Asia/Bangkok" });
+    expect(h.reconcile.mock.calls[0]?.slice(1, 3)).toEqual(["2026-12-10", "2026-12-25"]);
+    expect(h.reconcile.mock.calls[0]?.[4]).toMatchObject({ bodyMeasurementPersonTimezone: timezone });
+    expect(h.reconcile.mock.calls[1]?.[2]).toBe("2026-12-09");
     expect(h.reconcile.mock.calls[1]?.[4]).not.toHaveProperty("bodyMeasurementToDate");
     expect(h.mocks.markSyncFailed).not.toHaveBeenCalled();
   });

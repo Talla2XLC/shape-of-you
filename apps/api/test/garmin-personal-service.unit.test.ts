@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SyntheticPersonContext } from "../src/application/person-context.js";
+import { ConflictError } from "../src/domain/errors.js";
 import { GarminPersonalService, type GarminPersonalRuntime } from "../src/integrations/garmin-personal.service.js";
 import type { ActiveIntegrationConnection } from "../src/integrations/integration-store.js";
 import type { ProviderReconciliation } from "../src/integrations/provider.js";
@@ -26,6 +27,36 @@ function harness(output: ProviderReconciliation & { externalUserId: string | nul
 }
 
 describe("Garmin Personal production importer assembly", () => {
+  it("keeps claiming and delivering watch facts for 21 days after the last weigh-in", async () => {
+    const output = { ...result, bodyMeasurements: [] as typeof measurement[], wellness: [] as ProviderReconciliation["wellness"] };
+    const { service, store, connected, createObservation } = harness(output);
+    Object.assign(store, { recoveryFact: vi.fn(), linkRecoveryFact: vi.fn(), completeInbox: vi.fn() });
+    store.recordInbox.mockResolvedValue({ state: "process", receiptId: "receipt" });
+    createObservation.mockResolvedValue({ observation: { id: "observation" }, created: true });
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i <= 21; i++) {
+        const now = new Date(Date.UTC(2026, 11, 24 + i, 8));
+        vi.setSystemTime(now);
+        const localDate = now.toISOString().slice(0, 10);
+        const timezone = i === 0 ? "Europe/Moscow" : i === 1 ? "Asia/Shanghai" : "Asia/Bangkok";
+        store.personTimezone.mockResolvedValue(timezone);
+        output.bodyMeasurements = i === 0 ? [{ ...measurement, localDate, timezone, measuredAt: now.toISOString() }] : [];
+        output.connectedDays = [{ ...day, identity: localDate, localDate, timezone }];
+        output.wellness = [{ identity: localDate, localDate, timezone, totalSleepMinutes: i === 1 ? null : 420,
+          sleepScore: null, restingHeartRate: 54, averageSleepingHeartRate: null, hrvRmssd: 51, steps: 1234,
+          oxygenSaturation: null, respirationRate: null, bodyBatteryMinimum: null, bodyBatteryMaximum: null }];
+        await service.processNext("watch-worker", 900_000);
+        expect(connected.importFitnessDay).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ localDate }));
+        expect(createObservation).toHaveBeenCalledWith(personId, expect.objectContaining({ localDate, detail: expect.objectContaining({ metric: "hrv_rmssd" }) }));
+      }
+      expect(store.markSyncSucceeded).toHaveBeenCalledTimes(22);
+      expect(store.releaseClaim).toHaveBeenCalledTimes(22);
+      expect(connected.importBodyMeasurement).toHaveBeenCalledOnce();
+      expect(store.markSyncFailed).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("forwards all three new data families through the public worker entry and binds an available account ID", async () => {
     const { service, store, connected } = harness();
     await expect(service.processNext("synthetic-worker", 60000)).resolves.toBe(true);
@@ -42,6 +73,22 @@ describe("Garmin Personal production importer assembly", () => {
     const { service, store, connected } = harness();
     store.bindExternalIdentity.mockResolvedValue(false);
     await service.processNext("synthetic-worker", 60000);
+    expect(store.markSyncSucceeded).not.toHaveBeenCalled();
+    expect(store.markSyncFailed).toHaveBeenCalledWith(connection.id, connection.consentId, "cutover_source_stopped");
+    expect(connected.importFitnessDay).not.toHaveBeenCalled();
+    expect(connected.importNutritionDay).not.toHaveBeenCalled();
+    expect(connected.importBodyMeasurement).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new ConflictError("different owner"), "authorization_required"],
+    [new Error("database unavailable"), "provider_unavailable"]
+  ] as const)("blocks publication and classifies identity binding failure %s", async (error, code) => {
+    const { service, store, connected } = harness();
+    store.bindExternalIdentity.mockRejectedValueOnce(error);
+    await service.processNext("synthetic-worker", 60000);
+    expect(store.markSyncFailed).toHaveBeenCalledWith(connection.id, connection.consentId, code);
+    expect(store.markSyncSucceeded).not.toHaveBeenCalled();
     expect(connected.importFitnessDay).not.toHaveBeenCalled();
     expect(connected.importNutritionDay).not.toHaveBeenCalled();
     expect(connected.importBodyMeasurement).not.toHaveBeenCalled();

@@ -50,11 +50,14 @@ export class GarminPersonalService {
         if (!scope) throw new IntegrationProviderError("provider_response_invalid");
         const [id, consent] = scope.split(":");
         if (!id || !consent) throw new IntegrationProviderError("provider_response_invalid");
+        let bound: boolean;
         try {
-          if (!await runtime.store.bindExternalIdentity(id, consent, result.externalUserId)) return { wellness: [], activities: [] };
-        } catch {
-          throw new IntegrationProviderError("authorization_required");
+          bound = await runtime.store.bindExternalIdentity(id, consent, result.externalUserId);
+        } catch (error) {
+          if (error instanceof ConflictError) throw new IntegrationProviderError("authorization_required");
+          throw error;
         }
+        if (!bound) throw new IntegrationProviderError("cutover_source_stopped");
         return result;
       },
       originalActivityFile: (key, id, scope, options) => runtime.provider.originalActivityFile(key, id, scope, options)

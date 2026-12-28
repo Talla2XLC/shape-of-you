@@ -79,6 +79,8 @@ export interface ProviderReconciliation {
   readonly bodyMeasurements?: readonly ProviderBodyMeasurementRecord[];
   /** Failed optional source groups remain untouched and historical cursors must not advance. */
   readonly incomplete?: boolean;
+  /** Keep verified activities pending for FIT enrichment when the provider stops accepting reads. */
+  readonly deferActivityFiles?: boolean;
 }
 
 /** Per-read transport bounds and current authorization guard; never grants write authority. */

@@ -68,7 +68,7 @@ describe("Complete typed Garmin importer", () => {
     await service.reconcileConnection(connection);
     expect((store.recoveryFact.mock.calls as unknown as readonly (readonly string[])[]).map((args) => args[2])).toEqual(["sleep"]);
     expect(withdrawObservation).not.toHaveBeenCalled();
-    expect(store.markSyncPartial).toHaveBeenCalledWith(connection.id, connection.consentId);
+    expect(store.markSyncPartial).toHaveBeenCalledWith(connection.id, connection.consentId, false);
     expect(store.markSyncSucceeded).not.toHaveBeenCalled();
   });
 
