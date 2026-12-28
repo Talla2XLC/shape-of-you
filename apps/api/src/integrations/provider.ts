@@ -1,3 +1,4 @@
+import type { GarminHistorySource } from "./garmin-personal/history.js";
 import type { ActivityDetailsIssue, MetricObservationDetail, SleepObservationDetail, ProviderConnectedDayRecord, ProviderBodyMeasurementRecord } from "@shape-of-you/contracts";
 
 /** Safe provider failure classes persisted in the connection projection. */
@@ -79,12 +80,16 @@ export interface ProviderReconciliation {
   readonly bodyMeasurements?: readonly ProviderBodyMeasurementRecord[];
   /** Failed optional source groups remain untouched and historical cursors must not advance. */
   readonly incomplete?: boolean;
+  /** Explicit retry set for a partial Garmin window, including reads skipped after throttling. */
+  readonly incompleteSources?: readonly GarminHistorySource[];
   /** Keep verified activities pending for FIT enrichment when the provider stops accepting reads. */
   readonly deferActivityFiles?: boolean;
 }
 
 /** Per-read transport bounds and current authorization guard; never grants write authority. */
 export interface ProviderReadOptions {
+  /** Omitted for rolling sync. Limit historical Garmin reads to the claimed sources. */
+  readonly historySources?: readonly GarminHistorySource[];
   /** Wider transport dates for activity starts; final write ownership is checked separately. */
   readonly activityFromDate?: string;
   readonly activityToDate?: string;

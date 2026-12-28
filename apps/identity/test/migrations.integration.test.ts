@@ -1798,7 +1798,9 @@ describe("Identity migration chain", () => {
           randomUUID()
         ]
       );
+      const exchanges: unknown[] = [];
       const runtime = new OAuthRuntime({
+        reportGrant: event => exchanges.push(event),
         pool,
         issuer,
         resource,
@@ -2825,6 +2827,18 @@ describe("Identity migration chain", () => {
         replayConsumedRefresh()
       ]);
       expect(reusedRefreshes.map((response) => response.status)).toEqual([400, 400]);
+      expect(exchanges).toEqual(expect.arrayContaining([
+        { event: "oauth_token_exchange", grant: "authorization_code", outcome: "success" },
+        { event: "oauth_token_exchange", grant: "refresh_token", outcome: "success" },
+        { event: "oauth_token_exchange", grant: "refresh_token", outcome: "invalid_grant" }
+      ]));
+      for (const exchange of exchanges) {
+        expect(exchange).toEqual({
+          event: "oauth_token_exchange",
+          grant: expect.stringMatching(/^(authorization_code|refresh_token|other)$/),
+          outcome: expect.stringMatching(/^(success|invalid_grant|invalid_client|invalid_scope|rejected|server_error)$/)
+        });
+      }
       const refreshTokenAdapter = createOAuthProviderAdapterFactory({
         pool,
         clients,

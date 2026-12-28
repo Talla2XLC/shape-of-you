@@ -83,7 +83,7 @@ Fresh Garmin consent explicitly names Recovery, Training, Physical State and
 Nutrition. Legacy integration grants retain only Recovery/Training scopes.
 Every writer fences the exact Person, connection, consent generation, source
 bounds and accepted erasure. Failed primary-source groups preserve prior
-facts and prevent historical checkpoint advancement; authoritative empty groups
+facts and hold their own historical cursor. Authoritative empty groups
 clear only their own fields. Account identity is checked whenever documented
 record IDs are available; authenticated identityless categories never invent ID.
 
@@ -92,11 +92,26 @@ Person's current day when ahead of the cutover clock. Watch data takes priority
 over weight, nutrition logs and Fitness Age. A throttle stops new reads and
 leaves unfinished FIT downloads for a later pass.
 
-On a partial pass, verified changes advance the last data timestamp, while
-the last complete sync and the shared history cursor stay unchanged. Only
+On a partial rolling pass, verified changes advance the last data timestamp,
+while the last complete sync stays unchanged. Only
 facts linked to the latest normalized Garmin receipt for that day and consent
-are confirmed. History retries incomplete fourteen-day windows. Empty windows
-do not end the entire historical scan. ZIP files are validated and decoded in memory.
+are confirmed. ZIP files are validated and decoded in memory.
+
+The same worker can process one historical window of up to fourteen days
+after a partial rolling pass if the provider still accepts requests.
+[Garmin history cursors](../../adr/20261228-track-garmin-history-by-source.md)
+advance per source. The worker groups equal dates and rotates between
+different dates by oldest attempt. A separate chart replay may read daily
+summaries to verify ownership without importing those summaries. An
+owner-labelled HRV range can confirm absence of HRV even when the daily
+summary fails. Withdrawing an anonymous chart point requires a record
+identifying the owner on that date. An empty HRV range cannot supply it.
+A successful rolling pass cannot confirm missing fields on an older
+historical receipt. Missing pointers outside the guaranteed rolling window
+remain unknown. The public
+date only advances when all sources have crossed it. Empty windows advance
+their sources and do not end the scan. No extra connection or user action
+is required for existing jobs.
 
 Rolling weigh-in reads extend their transport upper date when a new local day
 has begun elsewhere in the world. The cutover ownership boundary and the

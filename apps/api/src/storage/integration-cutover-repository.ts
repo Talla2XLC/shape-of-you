@@ -4,7 +4,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
 import type { DatabaseContext } from "../database/context.js";
 import type { DatabaseTransaction } from "./source-reference-repository.js";
-import { integrationConnections, integrationCutovers, persons, recoveryConnections, recoveryConsentKinds, recoveryConsents, recoveryProviders } from "../database/schema.js";
+import { garminHistoryProgress, integrationConnections, integrationCutovers, persons, recoveryConnections, recoveryConsentKinds, recoveryConsents, recoveryProviders } from "../database/schema.js";
 import type { ActiveIntegrationConnection } from "../integrations/integration-store.js";
 import type { EncryptedCredential } from "../integrations/credential-cipher.js";
 import { ConflictError, DomainValidationError, NotFoundError } from "../domain/errors.js";
@@ -125,7 +125,10 @@ export class IntegrationCutoverRepository {
         historicalScopeFromDate: preview.startsOn, historicalImportStatus: "not_requested" as const,
         historicalCursorBefore: null, historicalRequestedAt: null, historicalLastAttemptAt: null, historicalCompletedAt: null,
         historicalNextAttemptAt: null, historicalFailureCode: null, historicalClaimToken: null, historicalClaimUntil: null, updatedAt: sql`clock_timestamp()` };
-      if (previousTarget) await transaction.update(integrationConnections).set(values).where(eq(integrationConnections.id, targetId));
+      if (previousTarget) {
+        await transaction.delete(garminHistoryProgress).where(eq(garminHistoryProgress.connectionId, targetId));
+        await transaction.update(integrationConnections).set(values).where(eq(integrationConnections.id, targetId));
+      }
       else await transaction.insert(integrationConnections).values({ id: targetId, personId, recoveryConnectionId: targetRecoveryId, providerKey: "garmin_personal", ...values });
       const policy = { sourceConnectionId: preview.source.id, sourceRecoveryConnectionId: preview.source.recoveryConnectionId, sourceConsentId: preview.source.consentId,
         targetConnectionId: targetId, targetRecoveryConnectionId: targetRecoveryId, targetConsentId: consentId,

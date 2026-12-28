@@ -263,7 +263,7 @@ describe("future-only Garmin cutover persistence", () => {
     await database.pool.query("update integration_cutovers set starts_at=date_trunc('milliseconds',clock_timestamp())-interval '1 second' where id=$1", [scheduled.id]);
     await activateWithJournal(f, scheduled);
     const token = randomUUID();
-    expect(await f.targetStore.claimHistoricalWindow(f.input.targetConnectionId, f.input.targetConsentId, null, token, 60_000)).not.toBeNull();
+    expect(await f.targetStore.claimHistoricalWindow(f.input.targetConnectionId, f.input.targetConsentId, null, token, 60_000, f.preview.startsOn)).not.toBeNull();
     expect(await f.targetStore.markHistoricalWindowSucceeded(f.input.targetConnectionId, token, "2000-01-01", true)).toBe(false);
     expect(await f.targetStore.markHistoricalWindowSucceeded(f.input.targetConnectionId, token, f.preview.startsOn, true)).toBe(true);
     expect((await f.targetStore.status(f.personId))?.historicalImport).toMatchObject({ status: "completed", scopeFromDate: f.preview.startsOn, processedThroughDate: f.preview.startsOn });

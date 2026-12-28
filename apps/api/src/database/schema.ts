@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { garminHistorySources } from "../integrations/garmin-personal/history.js";
 import type {
   ActivityDetailsPayload,
   ActivityDetailsIssue,
@@ -3510,6 +3511,21 @@ export const integrationConnections = pgTable(
     )
   ]
 );
+
+/** Private backwards scan positions, initialized lazily under the connection's history lease. */
+export const garminHistoryProgress = pgTable("garmin_history_progress", {
+  connectionId: uuid("connection_id").notNull(),
+  consentId: uuid("consent_id").notNull(),
+  source: varchar("source", { length: 32, enum: garminHistorySources }).notNull(),
+  cursorBefore: date("cursor_before").notNull(),
+  lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+  attemptToken: uuid("attempt_token")
+}, table => [
+  primaryKey({ name: "garmin_history_pk", columns: [table.connectionId, table.source] }),
+  foreignKey({ name: "garmin_history_connection_fk", columns: [table.connectionId],
+    foreignColumns: [integrationConnections.id] }).onDelete("cascade"),
+  check("garmin_history_source_check", sql`${table.source} in (${sql.raw(garminHistorySources.map(key => "'" + key + "'").join(", "))})`)
+]);
 
 /** Person-owned forward-only import authority; bounds survive connection erasure. */
 export const integrationCutovers = pgTable("integration_cutovers", {
