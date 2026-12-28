@@ -25,7 +25,9 @@ parsing, rollback operations, and production deployment remain separate stages.
 The [Garmin importer](api/connections.md) includes the current local day
 and reads watch data independently of weigh-ins. A malformed measurement
 no longer prevents publication of valid groups. Partial passes preserve
-unconfirmed facts and leave the historical checkpoint in place for retry.
+unconfirmed facts. [Per-source history](../adr/20261228-track-garmin-history-by-source.md)
+retries incomplete windows independently. Temporary verification outages
+no longer trigger an [MCP authorization challenge](architecture/identity-and-external-tool-access.md).
 
 ### 2026-12-20 — Garmin weigh-in timezones across travel
 

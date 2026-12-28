@@ -1,5 +1,7 @@
 import {
   createLocalJWKSet,
+  createRemoteJWKSet,
+  customFetch,
   exportJWK,
   generateKeyPair,
   SignJWT,
@@ -12,6 +14,7 @@ import {
   MCP_READ_SCOPE,
   MCP_WEIGHT_WRITE_SCOPE,
   McpAuthorizationError,
+  McpAuthorizationUnavailable,
   McpAuthorizer,
   type IdentitySubjectResolver
 } from "../src/mcp/oauth.js";
@@ -55,6 +58,41 @@ async function token(
 }
 
 describe("MCP OAuth authorization", () => {
+  it("denies before mapping when JWKS is down, then accepts the same valid bearer after recovery", async () => {
+    let up = false;
+    let resolved = 0;
+    const jwk = await exportJWK(publicKey);
+    const keys = createRemoteJWKSet(new URL("https://unused.test/jwks"), {
+      [customFetch]: async () => up
+        ? Response.json({ keys: [{ ...jwk, kid: "test-v1", use: "sig" }] })
+        : new Response("synthetic private service detail", { status: 503 })
+    });
+    const authorizer = new McpAuthorizer(issuer, "https://unused.test/jwks", resource, {
+      resolveAuthorizedPersons: async () => { resolved++; return resolver().resolveAuthorizedPersons(issuer, "subject"); }
+    }, keys);
+    const bearer = `Bearer ${await token(MCP_READ_SCOPE)}`;
+    await expect(authorizer.authorize(bearer, MCP_READ_SCOPE, false))
+      .rejects.toMatchObject({ reason: "jwks_unavailable" });
+    expect(resolved).toBe(0);
+    up = true;
+    await expect(authorizer.authorize(bearer, MCP_READ_SCOPE, false)).resolves.toMatchObject({ roles: ["owner"] });
+    expect(resolved).toBe(1);
+  });
+
+  it("separates unavailable Person mappings from an actual scope or token failure", async () => {
+    const authorizer = new McpAuthorizer(issuer, "https://unused.test/jwks", resource, {
+      resolveAuthorizedPersons: async () => { throw new Error("private mapping failure"); }
+    }, localJwks);
+    const bearer = `Bearer ${await token(MCP_READ_SCOPE)}`;
+    await expect(authorizer.authorize(bearer, MCP_READ_SCOPE, false)).rejects.toBeInstanceOf(McpAuthorizationUnavailable);
+    await expect(authorizer.authorize(bearer, MCP_WEIGHT_WRITE_SCOPE, true))
+      .rejects.toMatchObject({ reason: "scope_missing", oauthError: "insufficient_scope" });
+    const expired = await new SignJWT({ scope: MCP_READ_SCOPE }).setProtectedHeader({ alg: "ES256", kid: "test-v1" })
+      .setIssuer(issuer).setSubject("identity-account-1").setAudience(resource).setExpirationTime(1).sign(privateKey);
+    await expect(authorizer.authorize(`Bearer ${expired}`, MCP_READ_SCOPE, false))
+      .rejects.toMatchObject({ reason: "expired", oauthError: "invalid_token" });
+  });
+
   it("accepts a valid scoped token and exact active Person mapping", async () => {
     const authorizer = new McpAuthorizer(issuer, "https://unused.test/jwks", resource, resolver(), localJwks);
 

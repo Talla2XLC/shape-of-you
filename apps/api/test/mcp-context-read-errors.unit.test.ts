@@ -3,15 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import { RequestPersonContext } from "../src/application/person-context.js";
 import { DailyAssessmentEvidenceChangedError } from "../src/domain/errors.js";
-import { McpAuthorizationError, MCP_READ_SCOPE } from "../src/mcp/oauth.js";
+import { McpAuthorizationError, McpAuthorizationUnavailable, MCP_READ_SCOPE } from "../src/mcp/oauth.js";
 import { registerMcpRoutes } from "../src/mcp/server.js";
 
 const tools = ["get_current_recovery_context", "get_daily_decision_context"] as const;
 async function unavailable(): Promise<never> { throw new Error("Unrelated service called"); }
 
-function fixture() {
+function fixture(level = "error") {
   const logs: string[] = [];
-  const server = Fastify({ logger: { level: "error", stream: { write: (line: string) => logs.push(line) } } });
+  const server = Fastify({ logger: { level, stream: { write: (line: string) => logs.push(line) } } });
   const read = vi.fn(async () => ({ state: "timezone_required" as const, timezone: null }));
   const authorize = vi.fn(async () => ({ personId: "00000000-0000-4000-8000-000000000001", roles: ["owner"] as const }));
   registerMcpRoutes({ fastify: server, issuer: "https://identity.example.test", resource: "https://api.example.test/mcp",
@@ -64,6 +64,25 @@ const classificationCases = [
 ];
 
 describe("Composed Recovery MCP read failures", () => {
+  it.each(["jwks_unavailable", "mapping_unavailable"] as const)("omits the reconnect challenge for %s", async reason => {
+    const { server, call, authorize, read, logs } = fixture("warn");
+    try {
+      authorize.mockRejectedValueOnce(new McpAuthorizationUnavailable(reason));
+      const failed = await call("get_current_recovery_context");
+      expect(failed.isError).toBe(true);
+      expect(failed._meta).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+      expect(JSON.parse(logs[0]!)).toMatchObject({ event: "mcp_authorization_unavailable", reason });
+      authorize.mockRejectedValueOnce(new McpAuthorizationError("Access expired", "invalid_token", "expired"));
+      const expired = await call("get_current_recovery_context");
+      expect(expired._meta["mcp/www_authenticate"][0]).toContain("invalid_token");
+      expect(JSON.parse(logs[1]!)).toMatchObject({ event: "mcp_authorization_challenge", reason: "expired" });
+      expect(logs.join("")).not.toContain("synthetic-private");
+      expect(logs.join("")).not.toContain("Access expired");
+      expect(read).not.toHaveBeenCalled();
+      expect((await call("get_current_recovery_context")).isError).not.toBe(true);
+    } finally { await server.close(); }
+  });
   it.each(tools.flatMap((tool) => classificationCases.map((testCase, index) => ({ tool, index, ...testCase }))))(
     "$tool classifies error case $index as $reason without private values", async ({ tool, error, reason, code }) => {
       const { server, call, read, logs } = fixture();

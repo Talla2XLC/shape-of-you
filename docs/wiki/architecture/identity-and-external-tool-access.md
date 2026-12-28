@@ -531,6 +531,14 @@ unambiguous active Person grant. Writes require `owner` or `editor`; `viewer`
 cannot mutate. Authenticated MCP execution always uses request-scoped Person
 context and never falls back to the synthetic compatibility context.
 
+If JWKS or the mapping store is temporarily unavailable, the API denies
+execution and returns a retryable tool error without an OAuth challenge.
+An invalid or expired bearer and missing permissions still receive the
+standard challenge. For diagnosis, compare API authorization reasons with
+Identity token exchange outcomes by time. Events contain only fixed categories,
+never a bearer, subject, grant identifier or request body. They cannot prove
+which client displayed an interactive prompt.
+
 ChatGPT does not request a second conversational confirmation for an
 unambiguous routine low-risk fact or correction. Irreducible ambiguity and
 destructive, credential, administrative, or material goal and program changes

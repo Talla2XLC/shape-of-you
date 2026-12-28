@@ -19,15 +19,16 @@ import type { ConnectedProviderRepository } from "../storage/connected-provider-
 import type { TrainingStore } from "../storage/training-repository.js";
 import type { ConnectionCredentialCipher } from "./credential-cipher.js";
 import type { ActiveIntegrationConnection, IntegrationImportPolicy, IntegrationStore } from "./integration-store.js";
+import { reconciliationWindowDays } from "./integration-store.js";
 import type { HealthDataProvider, HealthDataReader, ProviderWellnessRecord } from "./provider.js";
 import { ActivityDetailsReadError, IntegrationProviderError } from "./provider.js";
+import type { GarminHistorySource } from "./garmin-personal/history.js";
 import { normalizedChecksum } from "./intervals-icu/normalizer.js";
 import { parseGarminRecoverySnapshot } from "./intervals-icu/fit-recovery.js";
 import { parseFitActivityDetails, activityDetailsNormalizationVersion } from "./intervals-icu/fit-activity-details.js";
 import { ConflictError, DomainValidationError } from "../domain/errors.js";
 
 const transactionTtlMs = 10 * 60_000;
-const reconciliationWindowDays = 14;
 const historicalWindowDays = 180;
 const historicalLowerBound = "2000-01-01";
 const historicalClaimLeaseMs = 30 * 60_000;
@@ -180,7 +181,7 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       const fitBudget = { remaining: maxFitDownloadsPerPass };
       const latestBodyDate = dateAtTimezone(today.toISOString(), "+14:00");
       const bodyMeasurementToDate = this.context.providerKey === "garmin_personal" && policy?.role !== "source" && latestBodyDate > rollingUntil ? latestBodyDate : undefined;
-      const rolling = rollingFrom > rollingUntil ? { changed: false, complete: true } : await this.reconcileRange(connection, token, rollingFrom, rollingUntil, fitBudget, bodyMeasurementToDate);
+      const rolling = rollingFrom > rollingUntil ? { changed: false, complete: true, canContinue: true } : await this.reconcileRange(connection, token, rollingFrom, rollingUntil, fitBudget, bodyMeasurementToDate);
       if (rollingFrom <= rollingUntil) await this.training.reconcileRecentActivityLinks(connection.personId,
         policy ? addDays(rollingFrom, -2) : rollingFrom, policy ? addDays(rollingUntil, 2) : rollingUntil);
       if (rolling.complete) {
@@ -190,7 +191,7 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       }
 
       if (
-        rolling.complete
+        (rolling.complete || rolling.canContinue)
         &&
         connection.historicalImportStatus === "running"
         && (!connection.historicalNextAttemptAt || connection.historicalNextAttemptAt <= today)
@@ -217,7 +218,8 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       connection.consentId,
       connection.historicalCursorBefore,
       claimToken,
-      historicalClaimLeaseMs
+      historicalClaimLeaseMs,
+      rollingFrom
     );
     if (!claim) return;
     const lowerBound = connection.historicalScopeFromDate ?? historicalLowerBound;
@@ -232,9 +234,11 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
     const candidateOldest = addDays(newest, -(this.context.historicalWindowDays - 1));
     const oldest = candidateOldest < lowerBound ? lowerBound : candidateOldest;
     try {
-      const result = await this.reconcileRange(connection, token, oldest, newest, fitBudget);
+      const result = await this.reconcileRange(connection, token, oldest, newest, fitBudget, undefined, claim.sources);
       if (result.complete) {
         await this.store!.markHistoricalWindowSucceeded(connection.id, claimToken, oldest, oldest === lowerBound);
+      } else if (claim.sources && result.retrySources.length) {
+        await this.store!.markHistoricalWindowSucceeded(connection.id, claimToken, oldest, false, result.retrySources);
       } else {
         await this.store!.deferHistoricalWindow(connection.id, claimToken);
       }
@@ -250,14 +254,16 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
     oldest: string,
     newest: string,
     fitBudget: { remaining: number },
-    bodyMeasurementToDate?: string
-  ): Promise<{ readonly changed: boolean; readonly complete: boolean }> {
+    bodyMeasurementToDate?: string,
+    historySources?: readonly GarminHistorySource[]
+  ): Promise<{ readonly changed: boolean; readonly complete: boolean; readonly retrySources: readonly GarminHistorySource[]; readonly canContinue: boolean }> {
     const policy = await this.store!.importPolicy?.(connection.id, connection.consentId) ?? null;
     const beforeRequest = this.store!.assertReadAllowed ? async () => {
       if (!await this.store!.assertReadAllowed!(connection.id, connection.consentId)) throw new IntegrationProviderError("cutover_source_stopped");
     } : undefined;
     let timezone = this.context.providerKey === "garmin_personal" ? await this.store!.personTimezone(connection.personId) : undefined;
-    const options = policy || beforeRequest || timezone !== undefined || bodyMeasurementToDate !== undefined ? { ...(beforeRequest ? { beforeRequest } : {}),
+    const options = historySources || policy || beforeRequest || timezone !== undefined || bodyMeasurementToDate !== undefined ? {
+      ...(historySources ? { historySources } : {}), ...(beforeRequest ? { beforeRequest } : {}),
       ...(policy ? { activityFromDate: addDays(oldest, -2), activityToDate: addDays(newest, 2) } : {}),
       ...(timezone !== undefined ? { bodyMeasurementPersonTimezone: timezone } : {}),
       ...(bodyMeasurementToDate !== undefined ? { bodyMeasurementToDate } : {}) } : undefined;
@@ -282,7 +288,14 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       changed = outcome === "created" || outcome === "corrected" || changed;
     }
     let deferFiles = result.deferActivityFiles;
-    let complete = !result.incomplete && !deferFiles;
+    const retrySources = new Set(result.incompleteSources);
+    const unknownFailure = result.incomplete && !retrySources.size;
+    const outcomeForWindow = () => ({
+      changed,
+      complete: !unknownFailure && !deferFiles && !retrySources.size,
+      retrySources: unknownFailure ? [] : [...retrySources],
+      canContinue: this.context.providerKey === "garmin_personal" && !unknownFailure && !deferFiles
+    });
     for (const activity of result.activities) {
       if (!admitted(policy, activity.localDate, activity.occurredAt)) continue;
       const activityChecksum = normalizedChecksum(Object.fromEntries(
@@ -297,8 +310,10 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       if (inbox.state !== "process") continue;
       const needsFit = activity.fileType === "fit";
       if (needsFit && timezone === undefined) timezone = await this.store!.personTimezone(connection.personId);
-      if (needsFit && timezone === null) return { changed, complete: false };
-      if (needsFit && fitBudget.remaining === 0) return { changed, complete: false };
+      if (needsFit && (timezone === null || fitBudget.remaining === 0)) {
+        retrySources.add("activities");
+        return outcomeForWindow();
+      }
       const outcome = await this.training.importExternalActivity({
         connectionId: connection.id, personId: connection.personId, consentId: connection.consentId,
         providerIdentity: activity.identity, normalizedChecksum: activityChecksum,
@@ -321,7 +336,10 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       changed = outcome !== "unchanged" || changed;
       if (needsFit) {
         // Leave the receipt pending. A later pass retries the same idempotent activity and FIT.
-        if (deferFiles) continue;
+        if (deferFiles) {
+          retrySources.add("activities");
+          continue;
+        }
         fitBudget.remaining--;
         try {
           changed = await this.importActivityRecovery(connection, token, activity.identity, inbox.receiptId, timezone!) || changed;
@@ -329,14 +347,14 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
           if (this.context.providerKey !== "garmin_personal" || !(error instanceof IntegrationProviderError) ||
               error.failureCode === "authorization_required" || error.failureCode === "cutover_source_stopped") throw error;
           Logger.warn({ event: "garmin_import_partial", issues: ["fit:" + error.failureCode] }, "IntegrationService");
-          complete = false;
+          retrySources.add("activities");
           deferFiles = error.failureCode === "provider_rate_limited";
           continue;
         }
       }
       await this.store!.completeInbox(connection.id, connection.consentId, inbox.receiptId);
     }
-    return { changed, complete };
+    return outcomeForWindow();
   }
 
   private async importActivityRecovery(

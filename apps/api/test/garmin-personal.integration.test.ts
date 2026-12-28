@@ -59,10 +59,13 @@ async function person(): Promise<string> {
   return id;
 }
 
-function transport(account: number | null = null, invalid = false, latest?: () => number | null): GarminPersonalProvider {
+function transport(account: number | null = null, invalid = false, latest?: () => number | null,
+  override?: (url: URL) => Response | undefined): GarminPersonalProvider {
   const token = `header.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.signature`;
   return new GarminPersonalProvider({ fetch: vi.fn(async (input) => {
     const url = new URL(String(input));
+    const response = override?.(url);
+    if (response) return response;
     if (url.pathname.endsWith("/token")) return new Response(invalid ? "not-accepted" : token, { status: invalid ? 401 : 200 });
     if (url.pathname.endsWith("/settings")) return Response.json({ timeZone: "UTC" });
     if (url.pathname.endsWith("/dailysummaries")) return Response.json({ data: account === null ? [] : [{
@@ -88,6 +91,12 @@ function setup(personId: string, provider = transport()) {
   const context = new SyntheticPersonContext(personId);
   const service = new GarminPersonalService(context, recovery, training, { store, provider, cipher }, null, new ConnectedProviderRepository(database));
   return { store, recovery, training, service, context, provider };
+}
+
+/** Keep the synthetic due time behind both the worker clock and the PostgreSQL clock. */
+async function scheduleHistoryPass(connectionId: string): Promise<void> {
+  await database.pool.query("update integration_connections set next_attempt_at=$2, historical_next_attempt_at=$2 where id=$1",
+    [connectionId, new Date(Date.now() - 60_000)]);
 }
 
 async function activateIntervals(personId: string) {
@@ -198,6 +207,154 @@ describe("direct Garmin linking and typed import", () => {
     expect(state.historicalImport.processedThroughDate).not.toBeNull();
     expect(state.historicalImport.processedThroughDate! < today).toBe(true);
     expect(state.historicalImport.completedAt).toBeNull();
+  });
+
+  it("continues legacy history during an HRV outage and retries only HRV without a scale or duplicates", async () => {
+    const id = await person();
+    let outage = true;
+    const summaries: string[] = [];
+    const historyReads: string[] = [];
+    const current = setup(id, transport(42, false, undefined, url => {
+      if (url.pathname.includes("/hrv-service/")) {
+        const from = url.pathname.split("/").at(-2)!;
+        if (from.startsWith("2000")) historyReads.push(from);
+        if (outage) return new Response(null, { status: 503 });
+        if (from.startsWith("2000")) return Response.json({ userProfilePk: 42, hrvSummaries: [
+          { calendarDate: from, lastNightAvg: 54 }
+        ] });
+      }
+      const start = url.searchParams.get("startDate");
+      if (url.pathname.endsWith("/dailysummaries") && start?.startsWith("2000")) {
+        summaries.push(start);
+        return Response.json({ data: [{ calendarDate: start, userProfilePk: 42, movement: { steps: { value: 100 } } }] });
+      }
+      return undefined;
+    }));
+    await current.service.connect({ apiKey: key, consent: true });
+    await current.service.startHistoricalImport();
+    await database.pool.query("update integration_connections set historical_cursor_before='2000-01-29' where person_id=$1", [id]);
+    const job = (await current.store.findActive(id))!;
+    const pass = async () => {
+      await scheduleHistoryPass(job.id);
+      expect(await current.service.processNext("split-history", 60_000)).toBe(true);
+      return (await current.service.status()).historicalImport;
+    };
+    const positions = async () => (await database.pool.query(
+      "select source, cursor_before::text as cursor from garmin_history_progress where connection_id=$1", [job.id])).rows;
+    expect(await pass()).toMatchObject({ status: "running", processedThroughDate: "2000-01-29" });
+    expect((await positions()).filter(row => row.cursor === "2000-01-15")).toHaveLength(9);
+    await pass();
+    expect(await pass()).toMatchObject({ status: "running", processedThroughDate: "2000-01-29" });
+    expect((await positions()).filter(row => row.cursor !== "2000-01-01")).toEqual([{ source: "hrv", cursor: "2000-01-29" }]);
+    outage = false;
+    expect(await pass()).toMatchObject({ status: "running", processedThroughDate: "2000-01-15" });
+    expect(await pass()).toMatchObject({ status: "completed", processedThroughDate: "2000-01-01" });
+    expect(summaries).toEqual(["2000-01-15", "2000-01-01"]);
+    expect(historyReads).toEqual(["2000-01-15", "2000-01-15", "2000-01-15", "2000-01-01"]);
+    const delivery = await current.store.connectedRecoveryDelivery(id, "2000-01-01");
+    expect(delivery?.lastSuccessfulSyncAt).toEqual(delivery?.lastAttemptAt);
+    expect(delivery?.metricDelivery).toEqual(expect.arrayContaining([
+      expect.objectContaining({ metric: "hrv_rmssd", state: "confirmed_present" }),
+      expect.objectContaining({ metric: "sleep", state: "unknown" }),
+      expect.objectContaining({ metric: "steps", state: "retained_unconfirmed" })
+    ]));
+    const observations = async () => (await database.pool.query(
+      "select id from recovery_observations where person_id=$1 and local_date<'2000-02-01' order by id", [id])).rows;
+    const original = await observations();
+    expect(original).toHaveLength(4);
+    await current.service.startHistoricalImport();
+    expect(await positions()).toHaveLength(0);
+    await database.pool.query("update integration_connections set historical_cursor_before='2000-01-29' where id=$1", [job.id]);
+    await pass();
+    expect((await pass()).status).toBe("completed");
+    expect(await observations()).toEqual(original);
+  });
+
+  it.each(["hrv", "battery", "combined"] as const)("withdraws prior %s only after a verified empty historical retry", async source => {
+    const id = await person(), date = "2000-01-01";
+    let phase: "initial" | "outage" | "unverified" | "empty" = "initial";
+    const { store, service } = setup(id, transport(42, false, undefined, url => {
+      if (!url.href.includes(date)) return undefined;
+      if (url.pathname.endsWith("/dailysummaries") && phase === "unverified") return new Response(null, { status: 503 });
+      if (url.pathname.endsWith("/dailysummaries")) return Response.json({ data: [{
+        calendarDate: date, userProfilePk: 42, movement: { steps: { value: phase === "empty" ? 999 : 123 } }
+      }] });
+      if (source !== "battery" && url.pathname.includes("/hrv-service/")) {
+        return phase === "outage" ? Response.json({ hrvSummaries: [] }) : Response.json({
+          userProfilePk: 42, hrvSummaries: phase === "initial" ? [{ calendarDate: date, lastNightAvg: 49 }] : []
+        });
+      }
+      if (source !== "hrv" && url.pathname.includes("/bodyBattery/")) {
+        if (phase === "outage") return new Response(null, { status: 503 });
+        return Response.json(phase !== "initial" ? [] : [{ date, bodyBatteryValueDescriptorDTOList: [
+          { bodyBatteryValueDescriptorKey: "timestamp", bodyBatteryValueDescriptorIndex: 0 },
+          { bodyBatteryValueDescriptorKey: "bodyBatteryLevel", bodyBatteryValueDescriptorIndex: 1 }
+        ], bodyBatteryValuesArray: [[Date.parse(date + "T09:00:00Z"), 52]] }]);
+      }
+      return undefined;
+    }));
+    await service.connect({ apiKey: key, consent: true });
+    const job = (await store.findActive(id))!;
+    const pass = async (restart: boolean) => {
+      if (restart) {
+        await service.startHistoricalImport();
+        await database.pool.query("update integration_connections set historical_cursor_before='2000-01-02' where id=$1", [job.id]);
+      }
+      await scheduleHistoryPass(job.id);
+      expect(await service.processNext("verified-empty", 60_000)).toBe(true);
+      return (await service.status()).historicalImport.status;
+    };
+    const pointer = () => store.recoveryFact(job.id, date, source === "hrv" ? "hrv_rmssd" : "body_battery_instant");
+    expect(await pass(true)).toBe("completed");
+    const original = await pointer(), steps = await store.recoveryFact(job.id, date, "steps");
+    expect(original?.observationId).toBeTruthy();
+    expect(steps?.observationId).toBeTruthy();
+    phase = "outage";
+    expect(await pass(true)).toBe("running");
+    expect(await pointer()).toEqual(original);
+    if (source === "combined") {
+      expect((await store.recoveryFact(job.id, date, "hrv_rmssd"))?.observationId).toBeTruthy();
+      phase = "unverified";
+      expect(await pass(false)).toBe("running");
+      expect((await store.recoveryFact(job.id, date, "hrv_rmssd"))?.checksum).toBe("removed");
+      expect(await pointer()).toEqual(original);
+      const pending = await database.pool.query(
+        "select source from garmin_history_progress where connection_id=$1 and cursor_before>'2000-01-01'", [job.id]);
+      expect(pending.rows).toEqual([{ source: "battery" }]);
+    }
+    phase = "empty";
+    expect(await pass(false)).toBe("completed");
+    expect((await pointer())?.checksum).toBe("removed");
+    expect((await store.recoveryFact(job.id, date, "steps"))?.observationId).toBe(steps!.observationId);
+  });
+
+  it("fences stale history claims on expiry, replacement, consent rotation and disconnect", async () => {
+    const id = await person();
+    const { store, service } = setup(id);
+    await service.connect({ apiKey: key, consent: true });
+    await service.startHistoricalImport();
+    const job = (await store.findActive(id))!;
+    const claim = (token: string, consent = job.consentId) =>
+      store.claimHistoricalWindow(job.id, consent, null, token, 60_000, "2026-12-01");
+    const finish = (token: string) => store.markHistoricalWindowSucceeded(job.id, token, "2026-11-17", false, ["sleep"]);
+    const expired = randomUUID(), active = randomUUID();
+    expect((await claim(expired))?.sources).toHaveLength(10);
+    expect(await claim(active)).toBeNull();
+    await database.pool.query("update integration_connections set historical_claim_until=now()-interval '1 second' where id=$1", [job.id]);
+    expect(await finish(expired)).toBe(false);
+    expect(await store.deferHistoricalWindow(job.id, expired)).toBe(false);
+    expect(await store.markHistoricalImportFailed(job.id, expired, "provider_timeout", true)).toBe(false);
+    expect((await claim(active))?.sources).toHaveLength(10);
+    expect(await finish(expired)).toBe(false);
+    await service.connect({ apiKey: "replacement-synthetic-key", consent: true });
+    expect(await finish(active)).toBe(false);
+    expect(await claim(randomUUID())).toBeNull();
+    const rotated = (await store.findActive(id))!;
+    const last = randomUUID();
+    expect((await claim(last, rotated.consentId))?.sources).toHaveLength(10);
+    await service.disconnect("test");
+    expect(await finish(last)).toBe(false);
+    expect((await database.pool.query("select source from garmin_history_progress where connection_id=$1", [job.id])).rows).toEqual([]);
   });
 
   it("bounds key checking attempts without activating imports", async () => {

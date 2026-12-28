@@ -36,6 +36,12 @@ export const initialOAuthResourceScopes = [
 const initialOAuthProtocolScopeSet = new Set<string>(initialOAuthProtocolScopes);
 const initialOAuthResourceScopeSet = new Set<string>(initialOAuthResourceScopes);
 
+type GrantOutcome = {
+  event: "oauth_token_exchange";
+  grant: "authorization_code" | "refresh_token" | "other";
+  outcome: "success" | "invalid_grant" | "invalid_client" | "invalid_scope" | "rejected" | "server_error";
+};
+
 /** Inputs required to create the Identity-owned OAuth protocol runtime. */
 export interface OAuthRuntimeDependencies {
   readonly pool: Pool;
@@ -43,6 +49,8 @@ export interface OAuthRuntimeDependencies {
   readonly resource: string;
   readonly signingKeys: OAuthSigningKeyRing;
   readonly cookieKeys: readonly string[];
+  /** Optional diagnostics sink. Only preclassified grant types and outcomes may leave Identity. */
+  readonly reportGrant?: (event: GrantOutcome) => void;
 }
 
 /** Narrow wrapper around `oidc-provider` used by the native Identity server. */
@@ -169,7 +177,24 @@ export class OAuthRuntime {
       }
     });
     this.provider.proxy = true;
-    this.provider.on("server_error", (_context, error) => {
+    const report = (grant: unknown, outcome: GrantOutcome["outcome"]) => {
+      const event: GrantOutcome = { event: "oauth_token_exchange",
+        grant: grant === "authorization_code" || grant === "refresh_token" ? grant : "other", outcome };
+      try {
+        if (dependencies.reportGrant) dependencies.reportGrant(event);
+        else process.stderr.write(JSON.stringify(event) + "\n");
+      } catch {
+        // A diagnostic sink must not interrupt refresh token rotation.
+      }
+    };
+    this.provider.on("grant.success", context => report(context.oidc.params?.grant_type, "success"));
+    this.provider.on("grant.error", (context, error) => {
+      const code = error.error;
+      report(context.oidc.params?.grant_type,
+        code === "invalid_grant" || code === "invalid_client" || code === "invalid_scope" ? code : "rejected");
+    });
+    this.provider.on("server_error", (context, error) => {
+      if (context.path === "/oauth/token") report(context.oidc?.params?.grant_type, "server_error");
       process.stderr.write(
         `${JSON.stringify({
           level: "error",

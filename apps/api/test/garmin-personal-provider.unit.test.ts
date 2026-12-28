@@ -32,6 +32,116 @@ describe("Garmin Personal API transport", () => {
   const noSleep = { id: null, calendarDate: null, userProfilePK: null, sleepTimeSeconds: null,
     deviceRemCapable: true, retro: false, sleepNeed: { actual: 480 }, futureMetadata: "ignored" };
 
+  it("requests only claimed history and grants no authority over skipped measurements", async () => {
+    const date = "2026-12-25";
+    const request = fake(url => url.pathname.endsWith("/dailyHeartRate") ?
+      json({ calendarDate: date, userProfilePK: 42, restingHeartRate: 54 }) : undefined);
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date, "scope", { historySources: ["pulse"] });
+    expect(result).toMatchObject({ externalUserId: "42", incomplete: false, connectedDays: [], bodyMeasurements: [],
+      wellness: [{ restingHeartRate: 54, authoritativeFactKeys: ["resting_heart_rate"] }] });
+    expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname.split("/").at(-1))).toEqual(["token", "settings", "dailyHeartRate"]);
+  });
+
+  it.each([true, false])("holds unattempted history sources after throttling (HRV owner verified=%s)", async verified => {
+    const date = "2026-12-25";
+    const request = fake(url => {
+      if (verified && url.pathname.includes("/hrv-service/")) return json({ userProfilePk: 42, hrvSummaries: [] });
+      if (url.pathname.includes("/metrics-service/")) return new Response(null, { status: 429 });
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date, "scope",
+      { historySources: ["hrv", "vo2", "sleep", "activities", "weight", "nutrition"] });
+    expect(result.deferActivityFiles).toBe(true);
+    expect(result.incompleteSources?.slice().sort()).toEqual(["activities", ...verified ? [] : ["hrv"], "nutrition", "sleep", "vo2", "weight"]);
+    expect(request.mock.calls).toHaveLength(4);
+  });
+
+  it.each([true, false])("verifies an isolated battery chart without republishing its owner lookup (available=%s)", async available => {
+    const date = "2026-12-25";
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: available ?
+        [{ calendarDate: date, userProfilePk: 42, movement: { steps: { value: 100 } } }] : [] });
+      if (url.pathname.includes("/bodyBattery/")) return json([{ date, bodyBatteryValueDescriptorDTOList: [
+        { bodyBatteryValueDescriptorKey: "timestamp", bodyBatteryValueDescriptorIndex: 0 },
+        { bodyBatteryValueDescriptorKey: "bodyBatteryLevel", bodyBatteryValueDescriptorIndex: 1 }
+      ], bodyBatteryValuesArray: [[Date.parse("2026-12-25T09:00:00Z"), 52]] }]);
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date, "scope", { historySources: ["battery"] });
+    expect(result.connectedDays).toEqual([]);
+    if (available) {
+      expect(result).toMatchObject({ externalUserId: "42", incomplete: false,
+        wellness: [{ steps: null, authoritativeFactKeys: ["body_battery_instant"], bodyBatteryInstant: { value: 52 } }] });
+    } else {
+      expect(result).toMatchObject({ wellness: [], incompleteSources: ["battery"] });
+    }
+  });
+
+  it.each(["failed", "empty"] as const)("preserves HRV authority when the daily owner lookup is %s", async lookup => {
+    const date = "2026-12-25";
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailysummaries")) return lookup === "failed" ? new Response(null, { status: 503 }) : json({ data: [] });
+      if (url.pathname.includes("/hrv-service/")) return json({ userProfilePk: 42, hrvSummaries: [] });
+      if (url.pathname.includes("/bodyBattery/")) return json([]);
+      return undefined;
+    });
+    const provider = new GarminPersonalProvider({ fetch: request });
+    for (const historySources of [["hrv", "battery"], ["summary", "hrv"], ["summary", "hrv", "battery"]] as const) {
+      const result = await provider.reconcile(key, date, date, "scope", { historySources });
+      expect(result.wellness).toHaveLength(1);
+      expect(result.wellness[0]?.authoritativeFactKeys).toEqual(["hrv_rmssd"]);
+      expect(result.wellness[0]?.bodyBatteryInstant).toBeUndefined();
+      expect(result.incompleteSources ?? []).toEqual(lookup === "failed" ? historySources.filter(key => key !== "hrv") : []);
+    }
+  });
+
+  it("uses only the dated HRV row to confirm an empty chart in a sparse range", async () => {
+    const first = "2026-12-24", last = "2026-12-25";
+    const request = fake(url => {
+      if (url.pathname.includes("/hrv-service/")) return json({ userProfilePk: 42, hrvSummaries: [
+        { calendarDate: first, lastNightAvg: 54 }
+      ] });
+      if (url.pathname.includes("/bodyBattery/")) return json([]);
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, first, last, "scope",
+      { historySources: ["hrv", "battery"] });
+    expect(result.wellness.map(row => row.authoritativeFactKeys)).toEqual([
+      ["hrv_rmssd", "body_battery_instant"], ["hrv_rmssd"]
+    ]);
+  });
+
+  it("retries both anonymous empty responses if the requested summary failed", async () => {
+    const date = "2026-12-25";
+    const request = fake(url => url.pathname.endsWith("/dailysummaries") ? new Response(null, { status: 503 }) : undefined);
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date, "scope",
+      { historySources: ["summary", "hrv", "battery"] });
+    expect(result.wellness).toEqual([]);
+    expect(result.incompleteSources?.slice().sort()).toEqual(["battery", "hrv", "summary"]);
+  });
+
+  it.each(["hrv", "battery"] as const)("replays sparse %s days without granting authority over other sources", async source => {
+    const first = "2026-12-24", last = "2026-12-25";
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: [first, last].map(calendarDate =>
+        ({ calendarDate, userProfilePk: 42, movement: { steps: { value: 100 } } })) });
+      if (url.pathname.includes("/hrv-service/")) return json({ userProfilePk: 42, hrvSummaries: [
+        { calendarDate: first, lastNightAvg: 54 }
+      ] });
+      if (url.pathname.includes("/bodyBattery/")) return json([{ date: first, bodyBatteryValueDescriptorDTOList: [
+        { bodyBatteryValueDescriptorKey: "timestamp", bodyBatteryValueDescriptorIndex: 0 },
+        { bodyBatteryValueDescriptorKey: "bodyBatteryLevel", bodyBatteryValueDescriptorIndex: 1 }
+      ], bodyBatteryValuesArray: [[Date.parse("2026-12-24T09:00:00Z"), 52]] }]);
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, first, last, "scope", { historySources: [source] });
+    expect(result.incomplete).toBe(false);
+    expect(result.connectedDays).toEqual([]);
+    expect(result.wellness.map(row => row.localDate)).toEqual([first, last]);
+    expect(result.wellness[1]).toMatchObject({ authoritativeFactKeys: [source === "hrv" ? "hrv_rmssd" : "body_battery_instant"],
+      ...(source === "hrv" ? { hrvRmssd: null } : { bodyBatteryInstant: null }) });
+  });
+
   it("keeps daily watch data across three weeks without a scale, including undated sleep metadata during travel", async () => {
     const dates = Array.from({ length: 21 }, (_, i) => new Date(Date.UTC(2026, 11, 25 + i)).toISOString().slice(0, 10));
     let zone = "Europe/Moscow";
@@ -129,6 +239,7 @@ describe("Garmin Personal API transport", () => {
     });
     const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-27", date);
     expect(result.incomplete).toBe(true);
+    expect(result.incompleteSources).toEqual(["battery"]);
     expect(result.wellness[0]?.bodyBatteryInstant?.value).toBe(52);
     expect(result.wellness[1]).toMatchObject({ localDate: date, bodyBatteryLatest: 55, steps: 100 });
     expect(result.wellness[1]?.bodyBatteryInstant).toBeUndefined();

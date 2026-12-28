@@ -1,5 +1,6 @@
 import {
   createRemoteJWKSet,
+  errors,
   jwtVerify,
   type JWTPayload,
   type JWTVerifyGetKey
@@ -26,12 +27,22 @@ export const MCP_DAILY_RECOMMENDATION_FEEDBACK_WRITE_SCOPE =
 
 export type McpOAuthErrorCode = "invalid_token" | "insufficient_scope";
 
+/** A credential or permission failure that warrants a standard MCP challenge. */
 export class McpAuthorizationError extends Error {
   public constructor(
     message: string,
-    public readonly oauthError: McpOAuthErrorCode
+    public readonly oauthError: McpOAuthErrorCode,
+    public readonly reason: "missing_bearer" | "expired" | "invalid" | "subject_missing" |
+      "scope_missing" | "mapping_missing" | "mapping_ambiguous" | "role_denied" | "unknown" = "unknown"
   ) {
     super(message);
+  }
+}
+
+/** Verification could not finish. Deny the call without asking the client for new credentials. */
+export class McpAuthorizationUnavailable extends Error {
+  public constructor(public readonly reason: "jwks_unavailable" | "mapping_unavailable") {
+    super("Authorization temporarily unavailable");
   }
 }
 
@@ -66,7 +77,15 @@ export class McpAuthorizer implements McpAuthorizationBoundary {
     ),
     private readonly deniedKids: ReadonlySet<string> = new Set()
   ) {
-    this.jwks = keyResolver;
+    this.jwks = async (header, token) => {
+      try {
+        return await keyResolver(header, token);
+      } catch (error) {
+        // A successful lookup with no matching key is still a credential rejection.
+        if (error instanceof errors.JWKSNoMatchingKey) throw error;
+        throw new McpAuthorizationUnavailable("jwks_unavailable");
+      }
+    };
   }
 
   /** Verifies one bearer token and resolves exactly one authorized Person. */
@@ -84,42 +103,46 @@ export class McpAuthorizer implements McpAuthorizationBoundary {
         audience: this.resource,
         algorithms: ["ES256"]
       }));
-    } catch {
+    } catch (error) {
+      if (error instanceof McpAuthorizationUnavailable) throw error;
       throw new McpAuthorizationError(
         "The OAuth access token is invalid",
-        "invalid_token"
+        "invalid_token",
+        error instanceof errors.JWTExpired ? "expired" : "invalid"
       );
     }
 
     if (!payload.sub) {
       throw new McpAuthorizationError(
         "The OAuth access token has no subject",
-        "invalid_token"
+        "invalid_token", "subject_missing"
       );
     }
     const scopes = readScopes(payload);
     if (!scopes.has(requiredScope)) {
       throw new McpAuthorizationError(
         "The OAuth access token lacks the required scope",
-        "insufficient_scope"
+        "insufficient_scope", "scope_missing"
       );
     }
 
-    const persons = await this.mappings.resolveAuthorizedPersons(
-      this.issuer,
-      payload.sub
-    );
+    let persons: readonly AuthorizedPerson[];
+    try {
+      persons = await this.mappings.resolveAuthorizedPersons(this.issuer, payload.sub);
+    } catch {
+      throw new McpAuthorizationUnavailable("mapping_unavailable");
+    }
     if (persons.length !== 1) {
       throw new McpAuthorizationError(
         "The Identity subject must resolve to exactly one active Person",
-        "invalid_token"
+        "invalid_token", persons.length ? "mapping_ambiguous" : "mapping_missing"
       );
     }
     const person = persons[0]!;
     if (write && !person.roles.some((role) => role === "owner" || role === "editor")) {
       throw new McpAuthorizationError(
         "The active Person grant is read-only",
-        "insufficient_scope"
+        "insufficient_scope", "role_denied"
       );
     }
     return person;
@@ -131,7 +154,7 @@ function parseBearerToken(header: string | undefined): string {
   if (!match) {
     throw new McpAuthorizationError(
       "A bearer access token is required",
-      "invalid_token"
+      "invalid_token", "missing_bearer"
     );
   }
   return match[1]!;

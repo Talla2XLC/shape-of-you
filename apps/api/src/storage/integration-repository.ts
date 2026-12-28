@@ -1,10 +1,12 @@
-import { and, desc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { garminHistorySources, type GarminHistorySource } from "../integrations/garmin-personal/history.js";
 import type { ActivityDetailsIssue, GarminIntervalsConnection, GarminSyncStatus, IntegrationConnection } from "@shape-of-you/contracts";
 
 import type { DatabaseContext } from "../database/context.js";
 import {
   integrationAuthorizationTransactions,
   integrationConnections,
+  garminHistoryProgress,
   integrationCutovers,
   integrationInbox,
   integrationRecoveryFacts,
@@ -27,7 +29,7 @@ import type {
   IntegrationRecordAdmission,
   IntegrationImportPolicy
 } from "../integrations/integration-store.js";
-import { CONNECTED_RECOVERY_METRIC_KEYS } from "../integrations/integration-store.js";
+import { CONNECTED_RECOVERY_METRIC_KEYS, reconciliationWindowDays } from "../integrations/integration-store.js";
 import type { IntegrationFailureCode } from "../integrations/provider.js";
 import { ConflictError } from "../domain/errors.js";
 import { lockPersonEvidenceMutation, type DatabaseTransaction } from "./source-reference-repository.js";
@@ -184,6 +186,7 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       ]);
       const values = {
         consentId: input.consentId, externalUserId: input.externalUserId ?? previous?.externalUserId ?? null,
+        historicalClaimToken: null, historicalClaimUntil: null,
         lifecycle: "active" as const, importEnabled: true,
         credentialKeyId: input.credential.keyId, credentialNonce: input.credential.nonce,
         credentialCiphertext: input.credential.ciphertext, credentialTag: input.credential.tag,
@@ -191,6 +194,9 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
         disconnectedAt: null, remoteDisconnectPending: false, remoteDisconnectAttempts: 0, remoteRevokeUnconfirmed: false, nextAttemptAt: new Date(), updatedAt: new Date()
       };
       if (previous) {
+        if (this.providerKey === "garmin_personal") {
+          await transaction.delete(garminHistoryProgress).where(eq(garminHistoryProgress.connectionId, previous.id));
+        }
         await transaction.update(integrationConnections).set(values).where(eq(integrationConnections.id, previous.id));
         if (cutover && cutover.state !== "scheduled") await transaction.update(integrationCutovers).set({
           ...(this.providerKey === "intervals_icu" ? { sourceConsentId: input.consentId } : { targetConsentId: input.consentId }),
@@ -349,8 +355,13 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       })
     ]);
     const normalizedDeliveryIds = new Set(records.map((record) => record.id));
-    const unconfirmedPass = this.providerKey === "garmin_personal" &&
-      connection.lastAttemptAt?.valueOf() !== connection.lastSuccessfulSyncAt?.valueOf();
+    // A successful rolling pass cannot confirm missing fields on a historical
+    // subset receipt. Exclude the ambiguous edge day across UTC offsets.
+    const success = connection.lastSuccessfulSyncAt;
+    const unconfirmedPass = this.providerKey === "garmin_personal" && (
+      !success || connection.lastAttemptAt?.valueOf() !== success.valueOf() ||
+      localDate < new Date(success.valueOf() - (reconciliationWindowDays - 1) * 86_400_000).toISOString().slice(0, 10)
+    );
     const pointers = new Map(facts.map((fact) => [fact.factKey, fact]));
     const metricDelivery = CONNECTED_RECOVERY_METRIC_KEYS.map((metric) => {
       if ((this.providerKey === "garmin_personal" && !["sleep", "hrv_rmssd", "sleep_score", "resting_heart_rate", "night_heart_rate", "oxygen_saturation", "respiration_rate", "body_battery", "body_battery_min", "body_battery_max", "steps"].includes(metric)) ||
@@ -504,6 +515,9 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
         historicalNextAttemptAt: row.historicalNextAttemptAt
       } : null;
       const now = new Date();
+      if (this.providerKey === "garmin_personal") {
+        await transaction.delete(garminHistoryProgress).where(eq(garminHistoryProgress.connectionId, row.id));
+      }
       const historicalReset = row.historicalImportStatus === "completed"
         ? { historicalClaimToken: null, historicalClaimUntil: null }
         : {
@@ -554,6 +568,9 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       return active.length > 0;
     }
     const restartCompleted = current.historicalImportStatus === "completed";
+    if (this.providerKey === "garmin_personal" && (restartCompleted || current.historicalImportStatus === "not_requested")) {
+      await transaction.delete(garminHistoryProgress).where(eq(garminHistoryProgress.connectionId, current.id));
+    }
     const active = await transaction.update(integrationConnections).set({
       historicalImportStatus: "running",
       historicalScopeFromDate: scopeFromDate,
@@ -573,15 +590,18 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
     });
   }
 
+  /** Leases one window, requiring the rolling boundary to initialize direct Garmin history. */
   public async claimHistoricalWindow(
     id: string,
     expectedConsentId: string,
     expectedCursorBefore: string | null,
     claimToken: string,
-    leaseMs: number
+    leaseMs: number,
+    rollingFrom?: string
   ): Promise<HistoricalImportClaim | null> {
     return this.database.db.transaction(async (transaction) => {
       if (!await this.writable(transaction, id, expectedConsentId)) return null;
+      if (this.providerKey === "garmin_personal" && !rollingFrom) return null;
     const now = new Date();
     const rows = await transaction.update(integrationConnections).set({
       historicalClaimToken: claimToken,
@@ -596,25 +616,67 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       lte(integrationConnections.historicalNextAttemptAt, now),
       or(isNull(integrationConnections.historicalClaimUntil), lte(integrationConnections.historicalClaimUntil, now)),
       sql`${integrationConnections.historicalCursorBefore} IS NOT DISTINCT FROM ${expectedCursorBefore}`
-    )).returning({ cursorBefore: integrationConnections.historicalCursorBefore });
-    return rows[0] ? { claimToken, cursorBefore: rows[0].cursorBefore } : null;
+    )).returning({ cursorBefore: integrationConnections.historicalCursorBefore, lower: integrationConnections.historicalScopeFromDate });
+    const job = rows[0];
+    if (!job) return null;
+    if (this.providerKey !== "garmin_personal") return { claimToken, cursorBefore: job.cursorBefore };
+
+    // Lazy seeding also supports running jobs created before per-source history.
+    const seed = job.cursorBefore ?? rollingFrom!;
+    const progress = garminHistoryProgress;
+    const scope = and(eq(progress.connectionId, id), eq(progress.consentId, expectedConsentId));
+    await transaction.insert(progress).values(garminHistorySources.map(source => ({
+      connectionId: id, consentId: expectedConsentId, source, cursorBefore: seed < job.lower ? job.lower : seed
+    }))).onConflictDoNothing();
+    // Rotate even when a read throws, so a failed window cannot starve the next one.
+    const [next] = await transaction.select().from(progress)
+      .where(and(scope, gt(progress.cursorBefore, job.lower)))
+      .orderBy(sql`${progress.lastAttemptAt} asc nulls first`, desc(progress.cursorBefore)).limit(1);
+    const cursorBefore = next?.cursorBefore ?? job.lower;
+    const claimed = await transaction.update(progress).set({ lastAttemptAt: now, attemptToken: claimToken })
+      .where(and(scope, eq(progress.cursorBefore, cursorBefore))).returning({ source: progress.source });
+    if (!claimed.length) throw new Error("Missing Garmin history progress");
+    return { claimToken, cursorBefore, sources: claimed.map(row => row.source) };
     });
   }
 
+  /** Commits the verified subset of a claim and its conservative public boundary atomically. */
   public async markHistoricalWindowSucceeded(
     id: string,
     claimToken: string,
     processedThroughDate: string,
-    completed: boolean
+    completed: boolean,
+    retrySources: readonly GarminHistorySource[] = []
   ): Promise<boolean> {
     return this.database.db.transaction(async (transaction) => {
       if (!await this.writable(transaction, id)) return false;
       const job = await transaction.query.integrationConnections.findFirst({ where: eq(integrationConnections.id, id) });
       if (!job || processedThroughDate < job.historicalScopeFromDate || (completed && processedThroughDate !== job.historicalScopeFromDate)) return false;
     const now = new Date();
+    let publicCursor: string | null = processedThroughDate;
+    if (this.providerKey === "garmin_personal") {
+      if (job.historicalClaimToken !== claimToken || !job.historicalClaimUntil || job.historicalClaimUntil <= now ||
+          job.historicalImportStatus !== "running") return false;
+      const progress = garminHistoryProgress;
+      const scope = and(eq(progress.connectionId, id), eq(progress.consentId, job.consentId));
+      const positions = await transaction.select().from(progress).where(scope);
+      const claimed = positions.filter(row => row.attemptToken === claimToken);
+      if (positions.length !== garminHistorySources.length || !claimed.length ||
+          claimed.some(row => row.cursorBefore < processedThroughDate)) return false;
+      const succeeded = claimed.map(row => row.source).filter(source => !retrySources.includes(source));
+      if (succeeded.length) {
+        await transaction.update(progress).set({ cursorBefore: processedThroughDate })
+          .where(and(scope, eq(progress.attemptToken, claimToken), inArray(progress.source, succeeded)));
+      }
+      // Scanning backwards, the highest exclusive date is the least advanced source.
+      const common = positions.map(row => succeeded.includes(row.source) ? processedThroughDate : row.cursorBefore).sort().at(-1)!;
+      completed = common === job.historicalScopeFromDate;
+      const advanced = positions.some(row => row.cursorBefore > common);
+      publicCursor = completed || advanced ? common : job.historicalCursorBefore;
+    }
     const rows = await transaction.update(integrationConnections).set({
       historicalImportStatus: completed ? "completed" : "running",
-      historicalCursorBefore: processedThroughDate,
+      historicalCursorBefore: publicCursor,
       historicalCompletedAt: completed ? now : null,
       historicalNextAttemptAt: completed ? null : new Date(now.valueOf() + 15 * 60_000),
       historicalFailureCode: null,
@@ -625,8 +687,10 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       eq(integrationConnections.id, id),
       eq(integrationConnections.importEnabled, true),
       eq(integrationConnections.historicalImportStatus, "running"),
+      gt(integrationConnections.historicalClaimUntil, now),
       eq(integrationConnections.historicalClaimToken, claimToken)
     )).returning({ id: integrationConnections.id });
+    if (this.providerKey === "garmin_personal" && !rows.length) throw new Error("Garmin history claim changed");
     return rows.length > 0;
     });
   }
@@ -644,6 +708,7 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       eq(integrationConnections.id, id),
       eq(integrationConnections.importEnabled, true),
       eq(integrationConnections.historicalImportStatus, "running"),
+      gt(integrationConnections.historicalClaimUntil, now),
       eq(integrationConnections.historicalClaimToken, claimToken)
     )).returning({ id: integrationConnections.id });
     return rows.length > 0;
@@ -670,6 +735,7 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       eq(integrationConnections.id, id),
       eq(integrationConnections.importEnabled, true),
       eq(integrationConnections.historicalImportStatus, "running"),
+      gt(integrationConnections.historicalClaimUntil, now),
       eq(integrationConnections.historicalClaimToken, claimToken)
     )).returning({ id: integrationConnections.id });
     return rows.length > 0;

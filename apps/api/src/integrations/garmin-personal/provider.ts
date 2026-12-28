@@ -6,6 +6,12 @@ import { ActivityDetailsReadError, IntegrationProviderError } from "../provider.
 import type { ProviderConnectedDayRecord } from "@shape-of-you/contracts";
 import { sleepDetails, naps, dailyMetrics, bodyBatteryPoint, connectedDay, nutritionIntake, bodyMeasurements, instant, localDateAt } from "./normalizers.js";
 import { extractOriginalFit } from "./zip.js";
+import { decoderSources, type GarminHistorySource } from "./history.js";
+
+type ReadGroup = GarminHistorySource | keyof typeof decoderSources;
+function sourceOf(group: ReadGroup): GarminHistorySource {
+  return group in decoderSources ? decoderSources[group as keyof typeof decoderSources] : group as GarminHistorySource;
+}
 
 const origin = "https://personal.connectapi.garmin.com";
 const tokenPath = "/personalapitoken-service/personal-api/personal-api-key/token";
@@ -114,13 +120,19 @@ export class GarminPersonalProvider {
     await options?.beforeRequest?.();
     const token = await this.token(apiKey, scope);
     const issues = new Set<string>();
+    const selected = (source: GarminHistorySource) => options?.historySources?.includes(source) ?? true;
+    const incompleteSources = new Set<GarminHistorySource>();
+    const issue = (group: ReadGroup, reason: string) => {
+      incompleteSources.add(sourceOf(group));
+      issues.add(group + ":" + reason);
+    };
     let stopped: IntegrationProviderError | undefined;
     // Only closed group names and failure classes enter diagnostics. Never log a URL or payload.
-    const isolate = <T>(group: string, decode: () => T): T | undefined => {
+    const isolate = <T>(group: ReadGroup, decode: () => T): T | undefined => {
       try { return decode(); }
       catch (error) {
         if (!(error instanceof IntegrationProviderError) || error.failureCode !== "provider_response_invalid") throw error;
-        issues.add(group + ":provider_response_invalid");
+        issue(group, "provider_response_invalid");
         return undefined;
       }
     };
@@ -136,35 +148,45 @@ export class GarminPersonalProvider {
       this.assertScope(scope);
       return value;
     };
-    const omit = (group: string, error: unknown) => {
+    const omit = (group: ReadGroup, error: unknown) => {
       if (!(error instanceof IntegrationProviderError) ||
           error.failureCode === "authorization_required" || error.failureCode === "cutover_source_stopped") throw error;
-      if (error !== stopped) issues.add(group + ":" + error.failureCode);
+      if (error !== stopped) issue(group, error.failureCode);
+      else incompleteSources.add(sourceOf(group));
       if (error.failureCode === "provider_rate_limited" || Date.now() >= deadline) stopped = error;
     };
-    const optionalGet = async (group: string, path: string): Promise<unknown | undefined> => {
-      if (stopped) return undefined;
+    const optionalGet = async (group: ReadGroup, path: string): Promise<unknown | undefined> => {
+      if (!selected(sourceOf(group))) return undefined;
+      if (stopped) {
+        incompleteSources.add(sourceOf(group));
+        return undefined;
+      }
       try { return await get(path); }
       catch (error) { omit(group, error); return undefined; }
     };
     const profile = asRecord(await get("/userprofile-service/userprofile/settings"));
     const timezone = profile.timeZone == null ? null : validTimezone(profile.timeZone);
-    const response = await optionalGet("summary", `/usersummary-service/v2/dailysummaries?startDate=${fromDate}&endDate=${toDate}`);
-    const summaries = response === undefined ? undefined : isolate("summary", () => {
-      const rows = asRecord(response).data;
-      if (!Array.isArray(rows)) invalid();
-      return rows;
-    });
-    if (summaries && summaries.length > dates.length) invalid();
-    const daily = new Map<string, RecordValue>();
     const accountIds = new Set<string>();
-    for (const item of summaries ?? []) {
-      const record = asRecord(item);
-      const date = requiredString(record.calendarDate, 10);
-      if (!dates.includes(date) || daily.has(date)) invalid();
-      accountIds.add(profileId(record.userProfilePk));
-      daily.set(date, record);
-    }
+    const readSummaries = async (group: "summary" | "battery" | "hrv") => {
+      const response = await optionalGet(group, `/usersummary-service/v2/dailysummaries?startDate=${fromDate}&endDate=${toDate}`);
+      const summaries = response === undefined ? undefined : isolate(group, () => {
+        const rows = asRecord(response).data;
+        if (!Array.isArray(rows)) invalid();
+        return rows;
+      });
+      if (!summaries) return undefined;
+      if (summaries.length > dates.length) invalid();
+      const rows = new Map<string, RecordValue>();
+      for (const item of summaries) {
+        const record = asRecord(item);
+        const date = requiredString(record.calendarDate, 10);
+        if (!dates.includes(date) || rows.has(date)) invalid();
+        accountIds.add(profileId(record.userProfilePk));
+        rows.set(date, record);
+      }
+      return rows;
+    };
+    const daily = await readSummaries("summary");
     const hrvResponse = await optionalGet("hrv", `/hrv-service/hrv/daily/${fromDate}/${toDate}`);
     const hrvByDate = new Map<string, RecordValue>();
     const hrvEnvelope = hrvResponse == null ? hrvResponse : isolate("hrv", () => asRecord(hrvResponse));
@@ -218,13 +240,19 @@ export class GarminPersonalProvider {
         // Keep its date in the map so a second report still fails validation.
         if (report.bodyBatteryValueDescriptorDTOList == null && Array.isArray(report.bodyBatteryValuesArray)) {
           if (report.bodyBatteryValuesArray.length > 10_000) invalid();
-          issues.add("battery:missing_descriptors");
+          issue("battery", "missing_descriptors");
           batteriesByDate.set(date, null);
         } else {
           batteriesByDate.set(date, report);
         }
       }
     }
+    // A summary read outside its own claim provides dated ownership only.
+    let ownerDays = daily;
+    if (!selected("summary") && (batteryReports !== undefined || hrvRows === null)) {
+      ownerDays = await readSummaries(batteryReports !== undefined ? "battery" : "hrv");
+    }
+    const verifiedHrvRange = options?.historySources !== undefined && hrvRows != null;
     const cutoffs = new Map<string, string | null>();
     const wellness: ProviderWellnessRecord[] = [];
     // Prioritize recent nights when an upstream rate limit truncates a pass.
@@ -233,12 +261,9 @@ export class GarminPersonalProvider {
         optionalGet("sleep", `/sleep-service/sleep/dailySleep?date=${date}`),
         optionalGet("pulse", `/wellness-service/wellness/dailyHeartRate?date=${date}`)
       ]);
-      const summary = daily.get(date);
+      const summary = daily?.get(date);
       const report = batteriesByDate.get(date);
       const batteryResponse = batteryReports === undefined || report === null ? undefined : report ? [report] : null;
-      if (timezone === null && !summary && sleep == null && heartRate == null && !hrvByDate.has(date) && !vo2ByDate.has(date) &&
-        (batteryResponse == null || Array.isArray(batteryResponse) && batteryResponse.length === 0)) continue;
-      const zone = timezone ?? invalid();
       const observedThrough = isolate("chronology", () => {
         const end = optionalRecord(summary?.wellnessChronology).endTimestampGmt;
         return end == null ? null : gmtTimestamp(end);
@@ -259,8 +284,18 @@ export class GarminPersonalProvider {
         const nap = isolate("naps", () => asRecord(value));
         if (nap?.userProfilePK != null) accountIds.add(profileId(nap.userProfilePK));
       }
-      if (!summary && !sleepRecord && !heartRecord &&
-          !hrvByDate.has(date) && !batteryResponse?.length) continue;
+      // An HRV envelope identifies its range, but only a dated row can
+      // corroborate a different source's otherwise anonymous absence.
+      const datedOwner = Boolean(ownerDays?.has(date) || sleepRecord || heartRecord || hrvByDate.has(date));
+      if (options?.historySources && !datedOwner && !ownerDays) {
+        if (hrvRows === null) incompleteSources.add("hrv");
+        if (batteryResponse !== undefined) incompleteSources.add("battery");
+      }
+      const hrvCovered = verifiedHrvRange || (hrvRows !== undefined && datedOwner);
+      const chartCovered = batteryResponse !== undefined && (batteryResponse !== null || datedOwner);
+      if (timezone === null && (sleep != null || heartRate != null || vo2ByDate.has(date))) invalid();
+      if (!summary && !sleepRecord && !heartRecord && !hrvCovered && !chartCovered) continue;
+      const zone = timezone ?? invalid();
 
       const night = sleepRecord && isolate("sleep", () => ({
         sleepDetail: sleepDetails(sleepRecord),
@@ -277,7 +312,7 @@ export class GarminPersonalProvider {
         return episodes;
       });
       const pulse = heartRecord && isolate("pulse", () => numberOrNull(heartRecord.restingHeartRate, 1, 300));
-      const hrv = hrvRows === undefined ? undefined : isolate("hrv", () => numberOrNull(hrvByDate.get(date)?.lastNightAvg, 1, 1000));
+      const hrv = hrvCovered ? isolate("hrv", () => numberOrNull(hrvByDate.get(date)?.lastNightAvg, 1, 1000)) : undefined;
       const battery = summary && isolate("battery_daily", () => {
         const row = optionalRecord(summary.bodyBattery);
         const min = numberOrNull(row.minValue, 5, 100), max = numberOrNull(row.maxValue, 5, 100);
@@ -286,10 +321,10 @@ export class GarminPersonalProvider {
         if (min !== null && max !== null && min > max) invalid();
         return { min, max, latest };
       });
-      const point = batteryResponse === undefined ? undefined : isolate("battery_point", () => {
+      const point = !chartCovered ? undefined : isolate("battery_point", () => {
         const sample = bodyBatteryPoint(batteryResponse, date, zone);
         if (!sample && Array.isArray(report?.bodyBatteryValuesArray) && report.bodyBatteryValuesArray.length) invalid();
-        return sample;
+        return sample ?? (datedOwner ? null : undefined);
       });
       const steps = summary && isolate("steps", () => {
         const count = numberOrNull(optionalRecord(optionalRecord(summary.movement).steps).value, 0, 1_000_000);
@@ -327,7 +362,7 @@ export class GarminPersonalProvider {
       const pageData = await optionalGet("activities", `/activitylist-service/activities/search/activities?start=${page * pageSize}&limit=${pageSize}&startDate=${activityFromDate}&endDate=${activityToDate}&excludeChildren=true&sortOrder=asc`);
       if (pageData === undefined) break;
       if (!Array.isArray(pageData) || pageData.length > pageSize) {
-        issues.add("activities:provider_response_invalid");
+        issue("activities", "provider_response_invalid");
         break;
       }
       if (seen.size + pageData.length > 2_000) invalid();
@@ -372,10 +407,15 @@ export class GarminPersonalProvider {
       }
       if (pageData.length < pageSize) { complete = true; break; }
     }
+    // An isolated chart without a corroborating owner cannot change stored facts.
+    if (options?.historySources && !accountIds.size && wellness.length && selected("battery")) {
+      issue("battery", "owner_unavailable");
+      wellness.length = 0;
+    }
     if (accountIds.size > 1) invalid();
     // A weight endpoint outage or throttle cannot block the watch requests.
     let weighIns: ReturnType<typeof bodyMeasurements> = [];
-    try {
+    if (selected("weight")) try {
       try {
         const weightResponse = await get(`/weight-service/weight/all/${fromDate}/${bodyMeasurementToDate}`);
         weighIns = bodyMeasurements(weightResponse, bodyMeasurementDates, timezone, options?.bodyMeasurementPersonTimezone);
@@ -398,7 +438,7 @@ export class GarminPersonalProvider {
       if (timezone === null && nutritionResponse == null &&
           (fitnessAgeResponse == null || Array.isArray(fitnessAgeResponse) && !fitnessAgeResponse.length)) continue;
       const zone = timezone ?? invalid();
-      const summary = daily.get(date);
+      const summary = daily?.get(date);
       const observedThrough = cutoffs.get(date) ?? null;
       const fitness = summary && cutoffs.has(date) ? isolate("energy_movement", () => {
         const cutoff = optionalRecord(summary.wellnessChronology).endTimestampLocal;
@@ -421,20 +461,25 @@ export class GarminPersonalProvider {
         return null;
       });
       const intake = nutritionResponse === undefined ? undefined : isolate("nutrition", () => nutritionIntake(nutritionResponse, date));
+      if (options?.historySources && !fitness && !hydration && fitnessAge === undefined && !vo2Available && intake === undefined) continue;
       connectedDays.push({ identity: date, localDate: date, timezone: zone,
         fitness: { ...fitness, ...(fitnessAge !== undefined ? { fitnessAge } : {}), ...(vo2Available ? { vo2Max: vo2ByDate.get(date) ?? null } : {}) },
         nutrition: { ...hydration, ...(intake !== undefined ? { intake } : {}) } });
     }
     connectedDays.reverse();
     this.assertScope(scope);
-    if (!complete) activities.length = 0;
-    if (!wellness.length && !weighIns.length && !activities.length) {
+    if (!complete) {
+      activities.length = 0;
+      if (selected("activities")) incompleteSources.add("activities");
+    }
+    if (!options?.historySources && !wellness.length && !weighIns.length && !activities.length) {
       if (stopped) throw stopped;
       if (issues.size && connectedDays.every(day => !Object.keys(day.fitness ?? {}).length && !Object.keys(day.nutrition ?? {}).length))
         throw new IntegrationProviderError("provider_unavailable");
     }
     if (issues.size) Logger.warn({ event: "garmin_import_partial", issues: [...issues].sort() }, "GarminPersonalProvider");
-    return { wellness, activities, connectedDays, bodyMeasurements: weighIns, incomplete: issues.size > 0,
+    return { wellness, activities, connectedDays, bodyMeasurements: weighIns, incomplete: incompleteSources.size > 0,
+      ...(incompleteSources.size ? { incompleteSources: [...incompleteSources] } : {}),
       ...(stopped ? { deferActivityFiles: true } : {}), externalUserId: accountIds.values().next().value ?? null };
   }
 

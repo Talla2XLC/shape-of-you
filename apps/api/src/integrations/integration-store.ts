@@ -8,6 +8,10 @@ import type {
 
 import type { EncryptedCredential } from "./credential-cipher.js";
 import type { IntegrationFailureCode } from "./provider.js";
+import type { GarminHistorySource } from "./garmin-personal/history.js";
+
+/** Days preceding today in the rolling reconciliation window, before cutover clamping. */
+export const reconciliationWindowDays = 14;
 
 /** Consumed one-use OAuth transaction bound to an authorized Person. */
 export interface ConsumedAuthorizationTransaction {
@@ -84,6 +88,7 @@ export interface IntegrationConnectionIdentity {
 export interface HistoricalImportClaim {
   readonly claimToken: string;
   readonly cursorBefore: string | null;
+  readonly sources?: readonly GarminHistorySource[];
 }
 
 /** Snapshot of persisted forward-only import authority; every write rechecks the live policy. */
@@ -129,8 +134,8 @@ export interface IntegrationStore<Status extends IntegrationConnection = GarminI
   releaseClaim(id: string, expectedConsentId?: string): Promise<void>;
   beginDisconnect(personId: string, reason: string): Promise<ActiveIntegrationConnection | null>;
   startHistoricalImport(personId: string): Promise<boolean>;
-  claimHistoricalWindow(id: string, expectedConsentId: string, expectedCursorBefore: string | null, claimToken: string, leaseMs: number): Promise<HistoricalImportClaim | null>;
-  markHistoricalWindowSucceeded(id: string, claimToken: string, processedThroughDate: string, completed: boolean): Promise<boolean>;
+  claimHistoricalWindow(id: string, expectedConsentId: string, expectedCursorBefore: string | null, claimToken: string, leaseMs: number, rollingFrom?: string): Promise<HistoricalImportClaim | null>;
+  markHistoricalWindowSucceeded(id: string, claimToken: string, processedThroughDate: string, completed: boolean, retrySources?: readonly GarminHistorySource[]): Promise<boolean>;
   deferHistoricalWindow(id: string, claimToken: string): Promise<boolean>;
   markHistoricalImportFailed(id: string, claimToken: string, failureCode: IntegrationFailureCode, retryable: boolean): Promise<boolean>;
   completeRemoteDisconnect(id: string, expectedConsentId?: string): Promise<void>;

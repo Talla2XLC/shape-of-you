@@ -211,6 +211,7 @@ import {
   MCP_WEIGHT_WRITE_SCOPE,
   MCP_WORKOUT_WRITE_SCOPE,
   McpAuthorizationError,
+  McpAuthorizationUnavailable,
   type McpAuthorizationBoundary,
   type McpOAuthErrorCode
 } from "./oauth.js";
@@ -799,7 +800,15 @@ function createServer(
       }
       return successResult(structured, definition.present?.(result));
     } catch (error) {
+      if (!executionStarted && error instanceof McpAuthorizationUnavailable) {
+        request.log.warn({ event: "mcp_authorization_unavailable", reason: error.reason }, "MCP authorization unavailable");
+        return errorResult(coachFailureResultContent(
+          "Access could not be verified temporarily. The action did not run. Retry later without reconnecting."
+        ));
+      }
       if (error instanceof McpAuthorizationError) {
+        request.log.warn({ event: "mcp_authorization_challenge", reason: error.reason,
+          code: error.oauthError }, "MCP authorization challenge");
         return authorizationErrorResult(
           error.message,
           error.oauthError,
