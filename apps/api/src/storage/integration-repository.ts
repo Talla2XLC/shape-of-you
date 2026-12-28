@@ -335,7 +335,11 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
           eq(integrationInbox.kind, "wellness"),
           eq(integrationInbox.providerIdentity, localDate),
           eq(integrationInbox.status, "normalized")
-        )
+        ),
+        // A partially decoded Garmin day confirms only facts linked to its latest receipt.
+        ...(this.providerKey === "garmin_personal" ? {
+          orderBy: [desc(integrationInbox.receivedAt), desc(integrationInbox.id)], limit: 1
+        } : {})
       }),
       this.database.db.query.integrationRecoveryFacts.findMany({
         where: and(
@@ -345,6 +349,8 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       })
     ]);
     const normalizedDeliveryIds = new Set(records.map((record) => record.id));
+    const unconfirmedPass = this.providerKey === "garmin_personal" &&
+      connection.lastAttemptAt?.valueOf() !== connection.lastSuccessfulSyncAt?.valueOf();
     const pointers = new Map(facts.map((fact) => [fact.factKey, fact]));
     const metricDelivery = CONNECTED_RECOVERY_METRIC_KEYS.map((metric) => {
       if ((this.providerKey === "garmin_personal" && !["sleep", "hrv_rmssd", "sleep_score", "resting_heart_rate", "night_heart_rate", "oxygen_saturation", "respiration_rate", "body_battery", "body_battery_min", "body_battery_max", "steps"].includes(metric)) ||
@@ -374,7 +380,7 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
       }
       return {
         metric,
-        state: records.length > 0 ? "confirmed_absent" as const : "unknown" as const,
+        state: records.length > 0 && !unconfirmedPass ? "confirmed_absent" as const : "unknown" as const,
         observationId: null
       };
     });
@@ -686,11 +692,14 @@ export class IntegrationRepository<Status extends IntegrationConnection = Garmin
     await transaction.update(integrationConnections).set({ lifecycle: "active", failureCode: null, lastAttemptAt: now, lastSuccessfulSyncAt: now, ...(hasData ? { lastDataAt: now } : {}), nextAttemptAt: new Date(now.valueOf() + 300_000), updatedAt: now }).where(and(eq(integrationConnections.id, id), eq(integrationConnections.consentId, consentId), eq(integrationConnections.importEnabled, true)));
     });
   }
-  public async markSyncPartial(id: string, consentId: string): Promise<void> {
+  public async markSyncPartial(id: string, consentId: string, hasData: boolean): Promise<void> {
     return this.database.db.transaction(async (transaction) => {
       if (!await this.writable(transaction, id, consentId)) return;
     const now = new Date();
     await transaction.update(integrationConnections).set({
+      ...(this.providerKey === "garmin_personal" ? {
+        lifecycle: "active" as const, failureCode: null, ...(hasData ? { lastDataAt: now } : {})
+      } : {}),
       lastAttemptAt: now,
       nextAttemptAt: new Date(now.valueOf() + 300_000),
       updatedAt: now

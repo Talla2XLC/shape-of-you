@@ -87,9 +87,16 @@ facts and prevent historical checkpoint advancement; authoritative empty groups
 clear only their own fields. Account identity is checked whenever documented
 record IDs are available; authenticated identityless categories never invent ID.
 
-History uses bounded fourteen-day windows with complete activity pagination;
-ZIP files are validated and decoded in memory. Empty windows do not end the
-entire historical scan.
+Watch imports run independently of weigh-ins. The rolling request includes the
+Person's current day when ahead of the cutover clock. Watch data takes priority
+over weight, nutrition logs and Fitness Age. A throttle stops new reads and
+leaves unfinished FIT downloads for a later pass.
+
+On a partial pass, verified changes advance the last data timestamp, while
+the last complete sync and the shared history cursor stay unchanged. Only
+facts linked to the latest normalized Garmin receipt for that day and consent
+are confirmed. History retries incomplete fourteen-day windows. Empty windows
+do not end the entire historical scan. ZIP files are validated and decoded in memory.
 
 Rolling weigh-in reads extend their transport upper date when a new local day
 has begun elsewhere in the world. The cutover ownership boundary and the

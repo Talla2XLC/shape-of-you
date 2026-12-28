@@ -136,7 +136,8 @@ export interface IntegrationStore<Status extends IntegrationConnection = GarminI
   completeRemoteDisconnect(id: string, expectedConsentId?: string): Promise<void>;
   failRemoteDisconnect(id: string, failureCode: IntegrationFailureCode, expectedConsentId?: string): Promise<void>;
   markSyncSucceeded(id: string, consentId: string, hasData: boolean): Promise<void>;
-  markSyncPartial(id: string, consentId: string): Promise<void>;
+  /** Records progress without advancing the last complete sync or the history checkpoint. */
+  markSyncPartial(id: string, consentId: string, hasData: boolean): Promise<void>;
   markSyncFailed(id: string, consentId: string, failureCode: IntegrationFailureCode): Promise<void>;
   recordInbox(id: string, consentId: string, kind: "wellness" | "activity", identity: string, checksum: string, admission?: IntegrationRecordAdmission): Promise<IntegrationInboxOutcome>;
   completeInbox(id: string, consentId: string, receiptId: string): Promise<boolean>;

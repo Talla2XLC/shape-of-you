@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { Logger } from "@nestjs/common";
 
 import { GarminPersonalProvider } from "../src/integrations/garmin-personal/provider.js";
 import { extractOriginalFit } from "../src/integrations/garmin-personal/zip.js";
@@ -28,6 +29,121 @@ function fake(overrides: (url: URL, init: RequestInit | undefined) => Response |
 }
 
 describe("Garmin Personal API transport", () => {
+  const noSleep = { id: null, calendarDate: null, userProfilePK: null, sleepTimeSeconds: null,
+    deviceRemCapable: true, retro: false, sleepNeed: { actual: 480 }, futureMetadata: "ignored" };
+
+  it("keeps daily watch data across three weeks without a scale, including undated sleep metadata during travel", async () => {
+    const dates = Array.from({ length: 21 }, (_, i) => new Date(Date.UTC(2026, 11, 25 + i)).toISOString().slice(0, 10));
+    let zone = "Europe/Moscow";
+    const request = fake(url => {
+      const date = url.searchParams.get("date");
+      if (url.pathname.endsWith("/settings")) return json({ timeZone: zone });
+      if (url.pathname.includes("/weight/all/")) return json([]);
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: dates.map(calendarDate => ({
+        calendarDate, userProfilePk: 42, calories: { burnedTotal: 2200 }, movement: { steps: { value: 1234 } },
+        bodyBattery: { latestValue: 64 }
+      })) });
+      if (url.pathname.includes("/hrv-service/")) return json({ userProfilePk: 42,
+        hrvSummaries: dates.map(calendarDate => ({ calendarDate, lastNightAvg: 60 })) });
+      if (url.pathname.endsWith("/dailySleep")) return json(date === dates[0] ? noSleep :
+        { calendarDate: date, userProfilePK: 42, sleepTimeSeconds: 24000 });
+      if (url.pathname.endsWith("/dailyHeartRate")) return json({ calendarDate: date, userProfilePK: 42, restingHeartRate: 54 });
+      if (url.pathname.endsWith("/search/activities")) return json([{ activityId: 101, ownerId: 42 }]);
+      if (url.pathname.endsWith("/activity/101")) return json({ activityId: 101, userProfileId: 42, activityName: "Walk",
+        timeZoneUnitDTO: { timeZone: "Asia/Bangkok" }, summaryDTO: { startTimeGMT: "2026-12-25T18:00:00", startTimeLocal: "2026-12-26T01:00:00", duration: 600 } });
+      return undefined;
+    });
+    const provider = new GarminPersonalProvider({ fetch: request });
+    for (zone of ["Europe/Moscow", "Asia/Shanghai", "Asia/Bangkok"]) {
+      const result = await provider.reconcile(key, dates[0]!, dates.at(-1)!, "scope", { bodyMeasurementPersonTimezone: zone });
+      expect(result).toMatchObject({ incomplete: false, bodyMeasurements: [], activities: [{ localDate: "2026-12-26" }] });
+      expect(result.wellness.map(w => w.localDate)).toEqual(dates);
+      expect(result.wellness.slice(1).every(w => w.totalSleepMinutes === 400)).toBe(true);
+      expect(result.wellness.every(w => w.hrvRmssd === 60 && w.restingHeartRate === 54 && w.steps === 1234 && w.bodyBatteryLatest === 64)).toBe(true);
+      expect(result.connectedDays?.filter(d => d.fitness?.energyMovement?.totalExpenditureKcal === 2200)).toHaveLength(21);
+      expect(result.wellness[0]?.naps).toBeUndefined();
+      expect(result.wellness[0]?.authoritativeFactKeys).not.toContain("sleep");
+      expect(result.wellness[0]?.authoritativeFactKeys).not.toContain("night_heart_rate");
+    }
+  });
+
+  it.each([{ userProfilePK: 41 }, { calendarDate: "2026-12-24" }, { sleepTimeSeconds: 60 },
+    { avgHeartRate: 51 }, { dailyNapDTOS: [{ userProfilePK: 42 }] }])("rejects ambiguous sleep data %j", async fields => {
+    const request = fake(url => url.pathname.endsWith("/dailySleep") ? json({ ...noSleep, ...fields }) : undefined);
+    await expect(new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-25", "2026-12-25"))
+      .rejects.toMatchObject({ failureCode: "provider_response_invalid" });
+  });
+
+  it("preserves sleep, naps and resting pulse during a temporary outage while publishing steps", async () => {
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailySleep") || url.pathname.endsWith("/dailyHeartRate")) return new Response(null, { status: 503 });
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: [{ calendarDate: "2026-12-25", userProfilePk: 42, movement: { steps: { value: 100 } } }] });
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-25", "2026-12-25");
+    expect(result).toMatchObject({ incomplete: true, wellness: [{ steps: 100 }] });
+    expect(result.wellness[0]?.naps).toBeUndefined();
+    for (const field of ["sleep", "sleep_score", "resting_heart_rate", "night_heart_rate", "oxygen_saturation", "minimum_oxygen_saturation", "respiration_rate"])
+      expect(result.wellness[0]?.authoritativeFactKeys).not.toContain(field);
+  });
+
+  it("distinguishes anonymous empty HRV from an authoritative empty range", async () => {
+    const date = "2026-12-25";
+    for (const owner of [undefined, null, 42]) {
+      const request = fake(url => {
+        if (url.pathname.endsWith("/dailysummaries")) return json({ data: [{ calendarDate: date, userProfilePk: 42 }] });
+        if (url.pathname.includes("/hrv-service/")) return json({ userProfilePk: owner, hrvSummaries: [] });
+        return undefined;
+      });
+      const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
+      expect(result.incomplete).toBe(owner == null);
+      expect(result.wellness[0]?.authoritativeFactKeys?.includes("hrv_rmssd")).toBe(owner != null);
+    }
+  });
+
+  it("requires an explicit complete nap list to authorize withdrawals", async () => {
+    const date = "2026-12-25";
+    for (const dailyNapDTOS of [undefined, null, [{ napTimeSec: 600 }], []]) {
+      const request = fake(url => url.pathname.endsWith("/dailySleep")
+        ? json({ calendarDate: date, userProfilePK: 42, sleepTimeSeconds: 24000, dailyNapDTOS }) : undefined);
+      const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
+      expect(result.wellness[0]?.totalSleepMinutes).toBe(400);
+      expect(result.wellness[0]?.naps).toEqual(dailyNapDTOS?.length === 0 ? [] : undefined);
+    }
+  });
+
+  it.each([null, undefined])("isolates a Body Battery series with %s descriptors and keeps other sources", async descriptors => {
+    const date = "2026-12-28";
+    const request = fake(url => {
+      if (url.pathname.includes("/bodyBattery/")) return json([
+        { date: "2026-12-27", bodyBatteryValueDescriptorDTOList: [
+          { bodyBatteryValueDescriptorKey: "timestamp", bodyBatteryValueDescriptorIndex: 0 },
+          { bodyBatteryValueDescriptorKey: "bodyBatteryLevel", bodyBatteryValueDescriptorIndex: 1 }
+        ], bodyBatteryValuesArray: [[Date.parse("2026-12-27T09:00:00Z"), 52]] },
+        { date, bodyBatteryValueDescriptorDTOList: descriptors, bodyBatteryValuesArray: [[Date.parse("2026-12-28T09:00:00Z"), 63]] }
+      ]);
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: [{ calendarDate: date, userProfilePk: 42,
+        bodyBattery: { latestValue: 55 }, calories: { burnedTotal: 1200 }, movement: { steps: { value: 100 } } }] });
+      if (url.pathname.endsWith("/dailySleep")) return json(noSleep);
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-27", date);
+    expect(result.incomplete).toBe(true);
+    expect(result.wellness[0]?.bodyBatteryInstant?.value).toBe(52);
+    expect(result.wellness[1]).toMatchObject({ localDate: date, bodyBatteryLatest: 55, steps: 100 });
+    expect(result.wellness[1]?.bodyBatteryInstant).toBeUndefined();
+    expect(result.wellness[1]?.authoritativeFactKeys).not.toContain("body_battery_instant");
+    expect(result.connectedDays?.[1]?.fitness?.energyMovement?.totalExpenditureKcal).toBe(1200);
+    expect(request.mock.calls.some(([url]) => String(url).includes("/search/activities"))).toBe(true);
+  });
+
+  it.each(["duplicate", "oversize", "outside"])("rejects %s unlabeled battery reports", async kind => {
+    const row = { date: kind === "outside" ? "2026-12-26" : "2026-12-27", bodyBatteryValuesArray: Array(kind === "oversize" ? 10001 : 1).fill([]) };
+    const request = fake(url => url.pathname.includes("/bodyBattery/") ? json(kind === "duplicate" ? [row, row] : [row]) : undefined);
+    await expect(new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-27", "2026-12-28"))
+      .rejects.toMatchObject({ failureCode: "provider_response_invalid" });
+  });
+
   it.each(["all", "range"])("normalizes individual Garmin weigh-ins through the %s route", async route => {
     const date = "2026-11-01";
     const first = { timestampGMT: Date.parse(`${date}T06:00:00Z`), weight: 80000, bmi: 24, bodyFat: 20, bodyWater: 55, muscleMass: 42000, boneMass: 3000 };
@@ -67,6 +183,40 @@ describe("Garmin Personal API transport", () => {
     expect(request.mock.calls.some(([url]) => String(url).includes("/weight/range/"))).toBe(false);
   });
 
+  it("collects sleep, pulse and activity before a weight throttle and makes no follow-up calls", async () => {
+    const date = "2026-12-25";
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailySleep")) return json({ calendarDate: date, userProfilePK: 42, sleepTimeSeconds: 24000 });
+      if (url.pathname.endsWith("/dailyHeartRate")) return json({ calendarDate: date, userProfilePK: 42, restingHeartRate: 54 });
+      if (url.pathname.includes("/weight/all/")) return new Response(null, { status: 429 });
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
+    expect(result).toMatchObject({ incomplete: true, wellness: [{ totalSleepMinutes: 400, restingHeartRate: 54 }], bodyMeasurements: [] });
+    expect(request.mock.calls.some(([url]) => String(url).includes("/search/activities"))).toBe(true);
+    expect(String(request.mock.calls.at(-1)?.[0])).toContain("/weight/all/");
+  });
+
+  it("does not claim progress when every data endpoint fails", async () => {
+    const request = fake(url => url.pathname.endsWith("/settings") || url.pathname.endsWith("/token")
+      ? undefined : new Response(null, { status: 503 }));
+    await expect(new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-25", "2026-12-25"))
+      .rejects.toMatchObject({ failureCode: "provider_unavailable" });
+  });
+
+  it("preserves previous energy evidence on broken chronology without suppressing a valid pulse", async () => {
+    const date = "2026-12-25";
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: [{ calendarDate: date, userProfilePk: 42,
+        wellnessChronology: { endTimestampGmt: "invalid" }, calories: { burnedTotal: 2345 } }] });
+      if (url.pathname.endsWith("/dailyHeartRate")) return json({ calendarDate: date, userProfilePK: 42, restingHeartRate: 54 });
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, date, date);
+    expect(result).toMatchObject({ incomplete: true, wellness: [{ restingHeartRate: 54 }] });
+    expect(result.connectedDays?.[0]?.fitness).not.toHaveProperty("energyMovement");
+  });
+
   it.each(["all", "range"])("reads the next local weigh-in day via %s without extending wellness dates", async route => {
     const utc = Date.parse("2026-12-24T18:30:00Z");
     const measurement = { timestampGMT: utc, date: utc + 7 * 3600000, calendarDate: "2026-12-25", weight: 80000 };
@@ -94,10 +244,11 @@ describe("Garmin Personal API transport", () => {
       fitnessAgeAsOf: "2026-10-15", fitnessAgeComputedAt: "2026-10-15T12:00:00.000Z" });
   });
 
-  it.each([42, "invalid", [null], { fitnessAge: "32" }, { fitnessAge: 32, lastUpdated: "invalid" }])("rejects malformed Fitness Age DTOs", async value => {
+  it.each([42, "invalid", [null], { fitnessAge: "32" }, { fitnessAge: 32, lastUpdated: "invalid" }])("omits malformed Fitness Age DTOs without erasing a prior value", async value => {
     const request = fake(url => url.pathname.includes("/fitnessage-service/") ? json(value) : undefined);
-    await expect(new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-11-01", "2026-11-01"))
-      .rejects.toMatchObject({ failureCode: "provider_response_invalid" });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-11-01", "2026-11-01");
+    expect(result.incomplete).toBe(true);
+    expect(result.connectedDays?.[0]?.fitness).not.toHaveProperty("fitnessAge");
   });
 
   it("imports primary endpoint groups and keeps Garmin load distinct from historical relative stress", async () => {
@@ -156,6 +307,71 @@ describe("Garmin Personal API transport", () => {
     expect(request.mock.calls.some(([url]) => String(url).includes("/nutrition-service/"))).toBe(false);
   });
 
+  it("keeps all watch days and verified activities before a late throttle, without logging private values", async () => {
+    const dates = ["2026-12-25", "2026-12-26", "2026-12-27"];
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: dates.map(calendarDate =>
+        ({ calendarDate, userProfilePk: 42, calories: { burnedTotal: 1827 } })) });
+      if (url.pathname.endsWith("/dailySleep")) return json({ calendarDate: url.searchParams.get("date"), userProfilePK: 42, sleepTimeSeconds: 24000 });
+      if (url.pathname.endsWith("/search/activities")) return json([{ activityId: 101, ownerId: 42 }]);
+      if (url.pathname.endsWith("/activity/101")) return json({ activityId: 101, userProfileId: 42, activityName: "Private",
+        timeZoneUnitDTO: { timeZone: "UTC" }, summaryDTO: { startTimeGMT: "2026-12-25T18:00:00", startTimeLocal: "2026-12-25T18:00:00", duration: 600 } });
+      if (url.pathname.includes("/fitnessage-service/")) return new Response("private response", { status: 429 });
+      if (url.pathname.includes("/nutrition-service/")) return new Response("private response", { status: 500 });
+      return undefined;
+    });
+    const warn = vi.spyOn(Logger, "warn").mockImplementation(() => {});
+    try {
+      const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, dates[0]!, dates[2]!);
+      expect(result).toMatchObject({ incomplete: true, deferActivityFiles: true, activities: [{ identity: "101" }] });
+      expect(result.wellness.map(w => w.totalSleepMinutes)).toEqual([400, 400, 400]);
+      expect(result.connectedDays?.map(d => d.fitness?.energyMovement?.totalExpenditureKcal)).toEqual([1827, 1827, 1827]);
+      expect(request.mock.calls.filter(([url]) => String(url).includes("/fitnessage-service/"))).toHaveLength(1);
+      expect(warn.mock.calls).toEqual([[{ event: "garmin_import_partial", issues: [
+        "fitness_age:provider_rate_limited", "nutrition:provider_unavailable"
+      ] }, "GarminPersonalProvider"]]);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("isolates malformed groups by day and keeps nearby measurements authoritative", async () => {
+    const dates = ["2026-12-25", "2026-12-26"];
+    const request = fake(url => {
+      const date = url.searchParams.get("date");
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: dates.map(calendarDate => ({
+        calendarDate, userProfilePk: 42, movement: { steps: { value: 42 } }, calories: { burnedTotal: 2345 }, hydration: "invalid" })) });
+      if (url.pathname.endsWith("/dailyHeartRate")) return json({ calendarDate: date, userProfilePK: 42, restingHeartRate: date === dates[0] ? 0 : 55 });
+      if (url.pathname.endsWith("/dailySleep")) return json({ calendarDate: date, userProfilePK: 42, sleepTimeSeconds: date === dates[1] ? -1 : 25200 });
+      if (url.pathname.includes("/hrv-service/")) return json({ userProfilePk: 42, hrvSummaries: "invalid" });
+      if (url.pathname.includes("/bodyBattery/")) return json({ unexpected: true });
+      if (url.pathname.includes("/nutrition-service/")) return new Response("not JSON");
+      return undefined;
+    });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, dates[0]!, dates[1]!);
+    expect(result).toMatchObject({ incomplete: true, wellness: [
+      { totalSleepMinutes: 420, steps: 42 }, { restingHeartRate: 55, steps: 42 }
+    ] });
+    expect(result.wellness[0]?.authoritativeFactKeys).not.toContain("resting_heart_rate");
+    expect(result.wellness[1]?.authoritativeFactKeys).not.toContain("sleep");
+    for (const row of result.wellness) {
+      expect(row.authoritativeFactKeys).not.toContain("body_battery_instant");
+      expect(row.authoritativeFactKeys).not.toContain("hrv_rmssd");
+    }
+    for (const day of result.connectedDays!) {
+      expect(day.fitness?.energyMovement?.totalExpenditureKcal).toBe(2345);
+      expect(day.nutrition).toEqual({});
+    }
+  });
+
+  it("fails closed on revoked access even after collecting valid daily rows", async () => {
+    const request = fake(url => {
+      if (url.pathname.endsWith("/dailysummaries")) return json({ data: [{ calendarDate: "2026-12-25", userProfilePk: 42 }] });
+      if (url.pathname.includes("/nutrition-service/")) return new Response(null, { status: 403 });
+      return undefined;
+    });
+    await expect(new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-12-25", "2026-12-25"))
+      .rejects.toMatchObject({ failureCode: "authorization_required" });
+  });
+
   it("checks current read authority immediately before every added endpoint", async () => {
     let checks = 0, requests = 0;
     const request = fake();
@@ -170,19 +386,19 @@ describe("Garmin Personal API transport", () => {
     expect(guarded.mock.calls.some(([url]) => String(url).includes("/nutrition-service/"))).toBe(true);
   });
 
-  it("fits an ordinary multi-day pass inside its fixed deadline using bounded independent reads", async () => {
+  it.each([1000, 2500])("bounds multi-day passes with %i ms independent reads", async delay => {
     vi.useFakeTimers();
     try {
       const start = Date.now();
       const upstream = fake();
       const request = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-        await new Promise<void>(resolve => setTimeout(resolve, 1000));
+        await new Promise<void>(resolve => setTimeout(resolve, delay));
         return upstream(input, init);
       });
       const pass = new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-11-01", "2026-11-15");
       await vi.runAllTimersAsync();
       await expect(pass).resolves.toMatchObject({ incomplete: false });
-      expect(Date.now() - start).toBeLessThan(45_000);
+      expect(Date.now() - start).toBeLessThan(45 * delay);
       expect(request.mock.calls.filter(([url]) => String(url).includes("/bodyBattery/"))).toHaveLength(1);
     } finally { vi.useRealTimers(); }
   });
@@ -293,21 +509,21 @@ describe("Garmin Personal API transport", () => {
       bodyBatteryMaximum: null, updatedAt: null, averageSleepingHeartRate: null, oxygenSaturation: null, respirationRate: null });
   });
 
-  it.each([0, 4, 101, 50.5, "60"])('rejects invalid latest Body Battery instead of substituting extrema: %s', async (latestValue) => {
+  it.each([0, 4, 101, 50.5, "60"])('isolates invalid latest Body Battery without substituting extrema: %s', async (latestValue) => {
     const request = fake((url) => url.pathname.endsWith("/dailysummaries") ? json({ data: [{
-      userProfilePk: 42, calendarDate: "2026-11-01", bodyBattery: { latestValue, minValue: 18, maxValue: 91 }
+      userProfilePk: 42, calendarDate: "2026-11-01", bodyBattery: { latestValue, minValue: 18, maxValue: 91 }, movement: { steps: { value: 30 } }
     }] }) : undefined);
-    await expect(new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-11-01", "2026-11-01"))
-      .rejects.toMatchObject({ failureCode: "provider_response_invalid" });
+    const result = await new GarminPersonalProvider({ fetch: request }).reconcile(key, "2026-11-01", "2026-11-01");
+    expect(result).toMatchObject({ incomplete: true, wellness: [{ bodyBatteryLatest: null, steps: 30 }] });
+    expect(result.wellness[0]?.authoritativeFactKeys).not.toContain("body_battery");
   });
 
   it.each([
     { userProfilePK: 41, calendarDate: "2026-11-01", restingHeartRate: 50 },
     { calendarDate: "2026-11-01", restingHeartRate: 50 },
     { userProfilePK: 9_007_199_254_740_992, calendarDate: "2026-11-01", restingHeartRate: 50 },
-    { userProfilePK: 42, calendarDate: "2026-10-31", restingHeartRate: 50 },
-    { userProfilePK: 42, calendarDate: "2026-11-01", restingHeartRate: 0 }
-  ])("rejects account ambiguity, unsafe IDs, wrong dates and invalid measurements", async (heart) => {
+    { userProfilePK: 42, calendarDate: "2026-10-31", restingHeartRate: 50 }
+  ])("rejects account ambiguity, unsafe IDs and wrong dates", async (heart) => {
     const request = fake((url) => {
       if (url.pathname.endsWith("/dailysummaries")) return json({ data: [{ userProfilePk: 42, calendarDate: "2026-11-01" }] });
       if (url.pathname.endsWith("/dailyHeartRate")) return json(heart);

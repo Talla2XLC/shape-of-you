@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Logger } from "@nestjs/common";
 
 import type { ProviderActivityRecord, ProviderReadOptions, ProviderReconciliation, ProviderWellnessRecord } from "../provider.js";
 import { ActivityDetailsReadError, IntegrationProviderError } from "../provider.js";
@@ -90,10 +91,11 @@ export class GarminPersonalProvider {
     for (const key of this.tokens.keys()) if (key.endsWith(`:${hash}`)) this.tokens.delete(key);
   }
 
-  /** Reads at most 31 inclusive days; complete pagination or failure prevents a silently partial import. */
+  /** Reads at most 31 inclusive days; incomplete groups never authorize withdrawal of earlier values. */
   public async reconcile(apiKey: string, fromDate: string, toDate: string, scope = "unbound", options?: ProviderReadOptions): Promise<ProviderReconciliation & { readonly externalUserId: string | null }> {
     try { return await this.reconcileWindow(apiKey, fromDate, toDate, scope, options); }
     catch (error) {
+      if (error instanceof IntegrationProviderError) Logger.warn({ event: "garmin_import_failed", code: error.failureCode }, "GarminPersonalProvider");
       if (error instanceof IntegrationProviderError && error.failureCode === "authorization_required") this.tokens.delete(this.cacheKey(apiKey, scope));
       throw error;
     }
@@ -106,53 +108,86 @@ export class GarminPersonalProvider {
     const activityDates = dateRange(activityFromDate, activityToDate);
     const bodyMeasurementToDate = options?.bodyMeasurementToDate ?? toDate;
     const bodyMeasurementDates = dateRange(fromDate, bodyMeasurementToDate);
-    const deadline = Date.now() + 45_000;
+    // Budget two pairs of requests per additional day. Two bounded windows
+    // still leave room for twenty FIT downloads within the 15-minute lease.
+    const deadline = Date.now() + Math.min(120_000, 45_000 + (dates.length - 1) * 5_000);
     await options?.beforeRequest?.();
     const token = await this.token(apiKey, scope);
+    const issues = new Set<string>();
+    let stopped: IntegrationProviderError | undefined;
+    // Only closed group names and failure classes enter diagnostics. Never log a URL or payload.
+    const isolate = <T>(group: string, decode: () => T): T | undefined => {
+      try { return decode(); }
+      catch (error) {
+        if (!(error instanceof IntegrationProviderError) || error.failureCode !== "provider_response_invalid") throw error;
+        issues.add(group + ":provider_response_invalid");
+        return undefined;
+      }
+    };
     const get = async (path: string): Promise<unknown> => {
       this.assertScope(scope);
+      if (stopped) throw stopped;
       if (Date.now() >= deadline) throw new IntegrationProviderError("provider_timeout");
       await options?.beforeRequest?.();
+      if (stopped) throw stopped;
+      this.assertScope(scope);
+      if (Date.now() >= deadline) throw new IntegrationProviderError("provider_timeout");
       const value = await this.json(path, token, deadline);
       this.assertScope(scope);
       return value;
     };
-    let incomplete = false;
-    const optionalGet = async (path: string): Promise<unknown | undefined> => {
+    const omit = (group: string, error: unknown) => {
+      if (!(error instanceof IntegrationProviderError) ||
+          error.failureCode === "authorization_required" || error.failureCode === "cutover_source_stopped") throw error;
+      if (error !== stopped) issues.add(group + ":" + error.failureCode);
+      if (error.failureCode === "provider_rate_limited" || Date.now() >= deadline) stopped = error;
+    };
+    const optionalGet = async (group: string, path: string): Promise<unknown | undefined> => {
+      if (stopped) return undefined;
       try { return await get(path); }
-      catch (error) {
-        if (!(error instanceof IntegrationProviderError) || !["provider_unavailable", "provider_timeout"].includes(error.failureCode)) throw error;
-        incomplete = true;
-        return undefined;
-      }
+      catch (error) { omit(group, error); return undefined; }
     };
     const profile = asRecord(await get("/userprofile-service/userprofile/settings"));
     const timezone = profile.timeZone == null ? null : validTimezone(profile.timeZone);
-    const document = asRecord(await get(`/usersummary-service/v2/dailysummaries?startDate=${fromDate}&endDate=${toDate}`));
-    if (!Array.isArray(document.data) || document.data.length > dates.length) invalid();
+    const response = await optionalGet("summary", `/usersummary-service/v2/dailysummaries?startDate=${fromDate}&endDate=${toDate}`);
+    const summaries = response === undefined ? undefined : isolate("summary", () => {
+      const rows = asRecord(response).data;
+      if (!Array.isArray(rows)) invalid();
+      return rows;
+    });
+    if (summaries && summaries.length > dates.length) invalid();
     const daily = new Map<string, RecordValue>();
     const accountIds = new Set<string>();
-    for (const item of document.data) {
+    for (const item of summaries ?? []) {
       const record = asRecord(item);
       const date = requiredString(record.calendarDate, 10);
       if (!dates.includes(date) || daily.has(date)) invalid();
       accountIds.add(profileId(record.userProfilePk));
       daily.set(date, record);
     }
-    const hrvResponse = await optionalGet(`/hrv-service/hrv/daily/${fromDate}/${toDate}`);
+    const hrvResponse = await optionalGet("hrv", `/hrv-service/hrv/daily/${fromDate}/${toDate}`);
     const hrvByDate = new Map<string, RecordValue>();
-    if (hrvResponse != null) {
-      const row = asRecord(hrvResponse); accountIds.add(profileId(row.userProfilePk));
-      if (!Array.isArray(row.hrvSummaries) || row.hrvSummaries.length > dates.length) invalid();
-      for (const item of row.hrvSummaries) {
+    const hrvEnvelope = hrvResponse == null ? hrvResponse : isolate("hrv", () => asRecord(hrvResponse));
+    if (hrvEnvelope?.userProfilePk != null) accountIds.add(profileId(hrvEnvelope.userProfilePk));
+    const hrvRows = hrvEnvelope == null ? hrvEnvelope : isolate("hrv", () => {
+      const rows = hrvEnvelope.hrvSummaries;
+      if (!Array.isArray(rows) || rows.length > dates.length) invalid();
+      // An anonymous empty envelope cannot confirm removal of prior HRV.
+      if (!rows.length && hrvEnvelope.userProfilePk == null) invalid();
+      return rows;
+    });
+    if (hrvRows) {
+      if (hrvEnvelope?.userProfilePk == null && hrvRows.length) invalid();
+      for (const item of hrvRows) {
         const summary = asRecord(item), date = requiredString(summary.calendarDate, 10);
         if (!dates.includes(date) || hrvByDate.has(date)) invalid();
         hrvByDate.set(date, summary);
       }
     }
-    const maxmetResponse = await optionalGet(`/metrics-service/metrics/maxmet/daily/${fromDate}/${toDate}`);
+    const maxmetResponse = await optionalGet("vo2", `/metrics-service/metrics/maxmet/daily/${fromDate}/${toDate}`);
     const vo2ByDate = new Map<string, { vo2Max: number | null; vo2MaxCycling: number | null; vo2MaxRowing: number | null }>();
-    if (maxmetResponse != null) {
+    const vo2Available = maxmetResponse !== undefined && isolate("vo2", () => {
+      if (maxmetResponse === null) return true;
       if (!Array.isArray(maxmetResponse) || maxmetResponse.length > dates.length * 3) invalid();
       for (const item of maxmetResponse) {
         const row = asRecord(item);
@@ -166,7 +201,179 @@ export class GarminPersonalProvider {
           vo2ByDate.set(date, values);
         }
       }
+      return true;
+    });
+    const batteryPayload = await optionalGet("battery", `/wellness-service/wellness/bodyBattery/reports/daily?startDate=${fromDate}&endDate=${toDate}`);
+    const batteryReports = batteryPayload == null ? batteryPayload : isolate("battery", () => {
+      if (!Array.isArray(batteryPayload)) invalid();
+      return batteryPayload;
+    });
+    const batteriesByDate = new Map<string, RecordValue | null>();
+    if (batteryReports != null) {
+      if (batteryReports.length > dates.length) invalid();
+      for (const raw of batteryReports) {
+        const report = asRecord(raw), date = requiredString(report.date, 10);
+        if (!dates.includes(date) || batteriesByDate.has(date)) invalid();
+        // An unlabeled series cannot confirm or withdraw a timestamped point.
+        // Keep its date in the map so a second report still fails validation.
+        if (report.bodyBatteryValueDescriptorDTOList == null && Array.isArray(report.bodyBatteryValuesArray)) {
+          if (report.bodyBatteryValuesArray.length > 10_000) invalid();
+          issues.add("battery:missing_descriptors");
+          batteriesByDate.set(date, null);
+        } else {
+          batteriesByDate.set(date, report);
+        }
+      }
     }
+    const cutoffs = new Map<string, string | null>();
+    const wellness: ProviderWellnessRecord[] = [];
+    // Prioritize recent nights when an upstream rate limit truncates a pass.
+    for (const date of [...dates].reverse()) {
+      const [sleep, heartRate] = await Promise.all([
+        optionalGet("sleep", `/sleep-service/sleep/dailySleep?date=${date}`),
+        optionalGet("pulse", `/wellness-service/wellness/dailyHeartRate?date=${date}`)
+      ]);
+      const summary = daily.get(date);
+      const report = batteriesByDate.get(date);
+      const batteryResponse = batteryReports === undefined || report === null ? undefined : report ? [report] : null;
+      if (timezone === null && !summary && sleep == null && heartRate == null && !hrvByDate.has(date) && !vo2ByDate.has(date) &&
+        (batteryResponse == null || Array.isArray(batteryResponse) && batteryResponse.length === 0)) continue;
+      const zone = timezone ?? invalid();
+      const observedThrough = isolate("chronology", () => {
+        const end = optionalRecord(summary?.wellnessChronology).endTimestampGmt;
+        return end == null ? null : gmtTimestamp(end);
+      });
+      if (observedThrough !== undefined) cutoffs.set(date, observedThrough);
+      // Identity validation stays outside recoverable measurement decoding.
+      const sleepResponse = sleep === undefined ? undefined : isolate("sleep", () => optionalRecord(sleep));
+      const sleepRecord = sleepResponse && !isSleepMetadataOnly(sleepResponse) ? sleepResponse : undefined;
+      const pulseResponse = heartRate == null ? undefined : isolate("pulse", () => asRecord(heartRate));
+      const heartRecord = pulseResponse && Object.keys(pulseResponse).length ? pulseResponse : undefined;
+      for (const item of [sleepRecord, heartRecord]) {
+        if (item) {
+          if (item.calendarDate !== date) invalid();
+          accountIds.add(profileId(item.userProfilePK));
+        }
+      }
+      if (Array.isArray(sleepRecord?.dailyNapDTOS)) for (const value of sleepRecord.dailyNapDTOS) {
+        const nap = isolate("naps", () => asRecord(value));
+        if (nap?.userProfilePK != null) accountIds.add(profileId(nap.userProfilePK));
+      }
+      if (!summary && !sleepRecord && !heartRecord &&
+          !hrvByDate.has(date) && !batteryResponse?.length) continue;
+
+      const night = sleepRecord && isolate("sleep", () => ({
+        sleepDetail: sleepDetails(sleepRecord),
+        sleepScore: numberOrNull(optionalRecord(optionalRecord(sleepRecord.sleepScores).overall).value, 0, 100),
+        averageSleepingHeartRate: numberOrNull(sleepRecord.avgHeartRate, 1, 300),
+        oxygenSaturation: numberOrNull(sleepRecord.averageSpO2Value, 1, 100),
+        minimumOxygen: numberOrNull(sleepRecord.lowestSpO2Value, 0, 100),
+        respirationRate: numberOrNull(sleepRecord.averageRespirationValue, 1, 100)
+      }));
+      // Only a complete, explicit list can withdraw a previously observed nap.
+      const dayNaps = sleepRecord?.dailyNapDTOS == null ? undefined : isolate("naps", () => {
+        const episodes = naps(sleepRecord, date, zone);
+        if (!Array.isArray(sleepRecord.dailyNapDTOS) || episodes.length !== sleepRecord.dailyNapDTOS.length) invalid();
+        return episodes;
+      });
+      const pulse = heartRecord && isolate("pulse", () => numberOrNull(heartRecord.restingHeartRate, 1, 300));
+      const hrv = hrvRows === undefined ? undefined : isolate("hrv", () => numberOrNull(hrvByDate.get(date)?.lastNightAvg, 1, 1000));
+      const battery = summary && isolate("battery_daily", () => {
+        const row = optionalRecord(summary.bodyBattery);
+        const min = numberOrNull(row.minValue, 5, 100), max = numberOrNull(row.maxValue, 5, 100);
+        const latest = numberOrNull(row.latestValue, 5, 100);
+        if (latest !== null && !Number.isInteger(latest)) invalid();
+        if (min !== null && max !== null && min > max) invalid();
+        return { min, max, latest };
+      });
+      const point = batteryResponse === undefined ? undefined : isolate("battery_point", () => {
+        const sample = bodyBatteryPoint(batteryResponse, date, zone);
+        if (!sample && Array.isArray(report?.bodyBatteryValuesArray) && report.bodyBatteryValuesArray.length) invalid();
+        return sample;
+      });
+      const steps = summary && isolate("steps", () => {
+        const count = numberOrNull(optionalRecord(optionalRecord(summary.movement).steps).value, 0, 1_000_000);
+        if (count !== null && !Number.isInteger(count)) invalid();
+        return count;
+      });
+      const metrics = summary && isolate("daily_metrics", () => dailyMetrics(summary));
+      wellness.push({
+        identity: date, localDate: date, timezone: zone, updatedAt: observedThrough ?? null,
+        totalSleepMinutes: night?.sleepDetail?.totalSleepMinutes ?? null,
+        sleepScore: night?.sleepScore ?? null, restingHeartRate: pulse ?? null,
+        averageSleepingHeartRate: night?.averageSleepingHeartRate ?? null, hrvRmssd: hrv ?? null,
+        oxygenSaturation: night?.oxygenSaturation ?? null, respirationRate: night?.respirationRate ?? null,
+        bodyBatteryMinimum: battery?.min ?? null, bodyBatteryMaximum: battery?.max ?? null, bodyBatteryLatest: battery?.latest ?? null,
+        steps: steps ?? null, sleepDetail: night?.sleepDetail ?? null,
+        extraMetrics: [...(metrics ?? []), ...(night?.minimumOxygen == null ? [] : [
+          { type: "metric" as const, metric: "minimum_oxygen_saturation" as const, unit: "percent" as const, value: night.minimumOxygen }
+        ])],
+        ...(dayNaps !== undefined ? { naps: dayNaps } : {}),
+        ...(point !== undefined ? { bodyBatteryInstant: point } : {}),
+        authoritativeFactKeys: [...(night ? ["sleep", "sleep_score"] : []),
+          ...(pulse !== undefined ? ["resting_heart_rate"] : []),
+          ...(night ? ["night_heart_rate", "oxygen_saturation", "minimum_oxygen_saturation", "respiration_rate"] : []),
+          ...(battery ? ["body_battery", "body_battery_min", "body_battery_max"] : []),
+          ...(steps !== undefined ? ["steps"] : []), ...(metrics ? dailyMetricKeys : []),
+          ...(hrv !== undefined ? ["hrv_rmssd"] : []), ...(point !== undefined ? ["body_battery_instant"] : [])]
+      });
+    }
+    wellness.reverse();
+    const activities: ProviderActivityRecord[] = [];
+    const seen = new Set<string>();
+    const pageSize = 99;
+    let complete = false;
+    for (let page = 0; page < 21; page++) {
+      const pageData = await optionalGet("activities", `/activitylist-service/activities/search/activities?start=${page * pageSize}&limit=${pageSize}&startDate=${activityFromDate}&endDate=${activityToDate}&excludeChildren=true&sortOrder=asc`);
+      if (pageData === undefined) break;
+      if (!Array.isArray(pageData) || pageData.length > pageSize) {
+        issues.add("activities:provider_response_invalid");
+        break;
+      }
+      if (seen.size + pageData.length > 2_000) invalid();
+      for (const value of pageData) {
+        const summary = asRecord(value);
+        const id = profileId(summary.activityId);
+        if (seen.has(id)) invalid();
+        seen.add(id);
+        const owner = profileId(summary.ownerId);
+        accountIds.add(owner);
+        const detailResponse = await optionalGet("activity_detail", `/activity-service/activity/${id}`);
+        if (detailResponse === undefined) continue;
+        const detail = isolate("activity_detail", () => asRecord(detailResponse));
+        if (!detail) continue;
+        if (profileId(detail.activityId) !== id || profileId(detail.userProfileId) !== owner) invalid();
+        const activity = isolate("activity_detail", (): ProviderActivityRecord => {
+          const data = asRecord(detail.summaryDTO);
+          const activityTimezone = validTimezone(asRecord(detail.timeZoneUnitDTO).timeZone);
+          const occurredAt = gmtTimestamp(data.startTimeGMT);
+          const localDate = requiredString(data.startTimeLocal, 64).slice(0, 10);
+          if (!activityDates.includes(localDate) || dateInTimezone(occurredAt, activityTimezone) !== localDate) invalid();
+          const durationSeconds = numberOrNull(data.duration, 0, 604_800);
+          if (durationSeconds === null) invalid();
+          return {
+            identity: id, fileType: "fit", occurredAt, localDate, timezone: activityTimezone,
+            name: requiredString(detail.activityName, 256), durationSeconds: Math.round(durationSeconds),
+            distanceMeters: numberOrNull(data.distance, 0, 10_000_000),
+            trainingLoad: null, trainingLoadBasis: null, trainingLoadBasisVersion: null,
+            averageHeartRate: numberOrNull(data.averageHR, 0, 300), maximumHeartRate: numberOrNull(data.maxHR, 0, 300),
+            deviceName: null, garminAttributed: isGarminManufacturer(optionalRecord(detail.metadataDTO).manufacturer ?? summary.manufacturer),
+            trainingStressScore: numberOrNull(data.trainingStressScore, 0, 10_000),
+            providerExerciseLoad: numberOrNull(data.activityTrainingLoad, 0, 100_000),
+            providerExerciseLoadBasis: data.activityTrainingLoad == null ? null : "garmin_activity_training_load_v1",
+            aerobicTrainingEffect: numberOrNull(data.trainingEffect, 0, 5), anaerobicTrainingEffect: numberOrNull(data.anaerobicTrainingEffect, 0, 5),
+            caloriesKcal: numberOrNull(data.calories, 0, 100_000), averagePowerWatts: numberOrNull(data.averagePower, 0, 10_000),
+            normalizedPowerWatts: numberOrNull(data.normalizedPower, 0, 10_000), maximumPowerWatts: numberOrNull(data.maxPower, 0, 10_000),
+            intensityFactor: data.intensityFactor == null ? null : numberOrNull(data.intensityFactor, 0, 1000)! / 100,
+            bodyBatteryDelta: numberOrNull(data.differenceBodyBattery, -100, 100)
+          };
+        });
+        if (activity) activities.push(activity);
+      }
+      if (pageData.length < pageSize) { complete = true; break; }
+    }
+    if (accountIds.size > 1) invalid();
+    // A weight endpoint outage or throttle cannot block the watch requests.
     let weighIns: ReturnType<typeof bodyMeasurements> = [];
     try {
       try {
@@ -178,144 +385,57 @@ export class GarminPersonalProvider {
         weighIns = bodyMeasurements(weightResponse, bodyMeasurementDates, timezone, options?.bodyMeasurementPersonTimezone);
       }
     } catch (error) {
-      if (!(error instanceof IntegrationProviderError) || !["provider_unavailable", "provider_timeout", "provider_response_invalid"].includes(error.failureCode)) throw error;
-      incomplete = true;
+      omit("weight", error);
     }
-    const batteryReports = await optionalGet(`/wellness-service/wellness/bodyBattery/reports/daily?startDate=${fromDate}&endDate=${toDate}`);
-    const batteriesByDate = new Map<string, unknown>();
-    if (batteryReports != null) {
-      if (!Array.isArray(batteryReports) || batteryReports.length > dates.length) invalid();
-      for (const raw of batteryReports) {
-        const report = asRecord(raw), date = requiredString(report.date, 10);
-        if (!dates.includes(date) || batteriesByDate.has(date)) invalid();
-        batteriesByDate.set(date, report);
-      }
-    }
+    // Read optional per-day enrichments last. A Fitness Age throttle must
+    // not starve sleep, resting pulse or the activity list on every retry.
     const connectedDays: ProviderConnectedDayRecord[] = [];
-    const wellness: ProviderWellnessRecord[] = [];
-    for (const date of dates) {
-      // Four independent, consent-guarded reads at a time; range endpoints above avoid per-day chart calls.
-      const [sleep, heartRate, nutritionResponse, fitnessAgeResponse] = await Promise.all([
-        get(`/sleep-service/sleep/dailySleep?date=${date}`), get(`/wellness-service/wellness/dailyHeartRate?date=${date}`),
-        optionalGet(`/nutrition-service/food/logs/${date}`), optionalGet(`/fitnessage-service/fitnessage/v2/${date}`)
+    for (const date of [...dates].reverse()) {
+      const [nutritionResponse, fitnessAgeResponse] = await Promise.all([
+        optionalGet("nutrition", `/nutrition-service/food/logs/${date}`),
+        optionalGet("fitness_age", `/fitnessage-service/fitnessage/v2/${date}`)
       ]);
-      const summary = daily.get(date);
-      const batteryResponse = batteryReports === undefined ? undefined : batteriesByDate.has(date) ? [batteriesByDate.get(date)] : null;
-      if (timezone === null && !summary && sleep == null && heartRate == null && !hrvByDate.has(date) && !vo2ByDate.has(date) &&
-        (nutritionResponse == null) && (fitnessAgeResponse == null || Array.isArray(fitnessAgeResponse) && fitnessAgeResponse.length === 0) &&
-        (batteryResponse == null || Array.isArray(batteryResponse) && batteryResponse.length === 0)) continue;
+      if (timezone === null && nutritionResponse == null &&
+          (fitnessAgeResponse == null || Array.isArray(fitnessAgeResponse) && !fitnessAgeResponse.length)) continue;
       const zone = timezone ?? invalid();
-      const chronology = optionalRecord(summary?.wellnessChronology);
-      const observedThrough = chronology.endTimestampGmt == null ? null : gmtTimestamp(chronology.endTimestampGmt);
-      const day = summary
-        ? connectedDay(summary, date, zone, summary.includesWellnessData === false ? null : {
-          observedThrough, observedThroughLocal: pairedLocalCutoff(chronology.endTimestampLocal, observedThrough)
-        })
-        : { identity: date, localDate: date, timezone: zone };
-      let fitnessAge: NonNullable<ProviderConnectedDayRecord["fitness"]>["fitnessAge"] | undefined;
-      if (fitnessAgeResponse !== undefined) {
-        fitnessAge = null;
-        if (fitnessAgeResponse !== null) {
-          // Live Personal API returns one DTO; the public Swagger also permits a DTO array.
-          const candidates = Array.isArray(fitnessAgeResponse) ? fitnessAgeResponse : [fitnessAgeResponse];
-          if (candidates.length > 100) invalid();
-          const rows = candidates.map(asRecord).filter((r) => r.fitnessAge != null || r.achievableFitnessAge != null);
-          rows.sort((a, b) => String(b.lastUpdated ?? "").localeCompare(String(a.lastUpdated ?? "")));
-          const age = rows[0];
-          if (age) {
-            const computedAt = age.lastUpdated == null ? null : instant(age.lastUpdated);
-            fitnessAge = { fitnessAgeYears: numberOrNull(age.fitnessAge, 0, 150), achievableFitnessAgeYears: numberOrNull(age.achievableFitnessAge, 0, 150), fitnessAgeAsOf: computedAt == null ? null : localDateAt(computedAt, zone), fitnessAgeComputedAt: computedAt };
-          }
+      const summary = daily.get(date);
+      const observedThrough = cutoffs.get(date) ?? null;
+      const fitness = summary && cutoffs.has(date) ? isolate("energy_movement", () => {
+        const cutoff = optionalRecord(summary.wellnessChronology).endTimestampLocal;
+        return connectedDay({ ...summary, hydration: null }, date, zone, summary.includesWellnessData === false ? null : {
+          observedThrough, observedThroughLocal: pairedLocalCutoff(cutoff, observedThrough)
+        }).fitness;
+      }) : undefined;
+      const hydration = summary && isolate("hydration", () => connectedDay({ hydration: summary.hydration }, date, zone).nutrition);
+      const fitnessAge = fitnessAgeResponse == null ? fitnessAgeResponse : isolate("fitness_age", () => {
+        // Live Personal API returns one DTO; the public Swagger also permits a DTO array.
+        const candidates = Array.isArray(fitnessAgeResponse) ? fitnessAgeResponse : [fitnessAgeResponse];
+        if (candidates.length > 100) invalid();
+        const rows = candidates.map(asRecord).filter((r) => r.fitnessAge != null || r.achievableFitnessAge != null);
+        rows.sort((a, b) => String(b.lastUpdated ?? "").localeCompare(String(a.lastUpdated ?? "")));
+        const age = rows[0];
+        if (age) {
+          const computedAt = age.lastUpdated == null ? null : instant(age.lastUpdated);
+          return { fitnessAgeYears: numberOrNull(age.fitnessAge, 0, 150), achievableFitnessAgeYears: numberOrNull(age.achievableFitnessAge, 0, 150), fitnessAgeAsOf: computedAt == null ? null : localDateAt(computedAt, zone), fitnessAgeComputedAt: computedAt };
         }
-      }
-      connectedDays.push({ ...day,
-        fitness: { ...day.fitness, ...(fitnessAge !== undefined ? { fitnessAge } : {}), ...(maxmetResponse !== undefined ? { vo2Max: vo2ByDate.get(date) ?? null } : {}) },
-        nutrition: { ...day.nutrition, ...(nutritionResponse !== undefined ? { intake: nutritionIntake(nutritionResponse, date) } : {}) } });
-      const sleepRecord = optionalRecord(sleep);
-      const heartRecord = optionalRecord(heartRate);
-      for (const item of [sleepRecord, heartRecord]) {
-        if (Object.keys(item).length) {
-          if (item.calendarDate !== date) invalid();
-          accountIds.add(profileId(item.userProfilePK));
-        }
-      }
-      if (!summary && !Object.keys(sleepRecord).length && !Object.keys(heartRecord).length && !hrvByDate.has(date) && !(Array.isArray(batteryResponse) && batteryResponse.length)) continue;
-      const battery = optionalRecord(summary?.bodyBattery);
-      const movement = optionalRecord(summary?.movement);
-      const bodyBatteryMinimum = numberOrNull(battery.minValue, 5, 100);
-      const bodyBatteryMaximum = numberOrNull(battery.maxValue, 5, 100);
-      const bodyBatteryLatest = numberOrNull(battery.latestValue, 5, 100);
-      if (bodyBatteryLatest !== null && !Number.isInteger(bodyBatteryLatest)) invalid();
-      if (bodyBatteryMinimum !== null && bodyBatteryMaximum !== null && bodyBatteryMinimum > bodyBatteryMaximum) invalid();
-      if (Array.isArray(sleepRecord.dailyNapDTOS)) for (const value of sleepRecord.dailyNapDTOS) {
-        const nap = asRecord(value); if (nap.userProfilePK != null) accountIds.add(profileId(nap.userProfilePK));
-      }
-      const sleepDetail = sleepDetails(sleepRecord);
-      const sleepSeconds = numberOrNull(sleepRecord.sleepTimeSeconds, 0, 86_400);
-      const steps = numberOrNull(optionalRecord(movement.steps).value, 0, 1_000_000);
-      if (steps !== null && !Number.isInteger(steps)) invalid();
-      wellness.push({
-        identity: date, localDate: date, timezone: timezone ?? invalid(),
-        updatedAt: observedThrough,
-        totalSleepMinutes: sleepSeconds === null ? null : Math.round(sleepSeconds / 60),
-        sleepScore: numberOrNull(optionalRecord(optionalRecord(sleepRecord.sleepScores).overall).value, 0, 100), restingHeartRate: numberOrNull(heartRecord.restingHeartRate, 1, 300),
-        averageSleepingHeartRate: numberOrNull(sleepRecord.avgHeartRate, 1, 300), hrvRmssd: numberOrNull(hrvByDate.get(date)?.lastNightAvg, 1, 1000),
-        oxygenSaturation: numberOrNull(sleepRecord.averageSpO2Value, 1, 100),
-        respirationRate: numberOrNull(sleepRecord.averageRespirationValue, 1, 100),
-        bodyBatteryMinimum, bodyBatteryMaximum, bodyBatteryLatest, steps, sleepDetail,
-        extraMetrics: [...dailyMetrics(summary ?? {}), ...(sleepRecord.lowestSpO2Value == null ? [] : [{ type: "metric" as const, metric: "minimum_oxygen_saturation" as const, unit: "percent" as const, value: numberOrNull(sleepRecord.lowestSpO2Value, 0, 100)! }])],
-        naps: naps(sleepRecord, date, zone),
-        ...(batteryResponse !== undefined ? { bodyBatteryInstant: bodyBatteryPoint(batteryResponse, date, zone) } : {}),
-        authoritativeFactKeys: ["sleep", "sleep_score", "resting_heart_rate", "night_heart_rate", "oxygen_saturation", "minimum_oxygen_saturation", "respiration_rate", "body_battery", "body_battery_min", "body_battery_max", "steps",
-          ...dailyMetricKeys, ...(hrvResponse !== undefined ? ["hrv_rmssd"] : []), ...(batteryResponse !== undefined ? ["body_battery_instant"] : [])]
+        return null;
       });
+      const intake = nutritionResponse === undefined ? undefined : isolate("nutrition", () => nutritionIntake(nutritionResponse, date));
+      connectedDays.push({ identity: date, localDate: date, timezone: zone,
+        fitness: { ...fitness, ...(fitnessAge !== undefined ? { fitnessAge } : {}), ...(vo2Available ? { vo2Max: vo2ByDate.get(date) ?? null } : {}) },
+        nutrition: { ...hydration, ...(intake !== undefined ? { intake } : {}) } });
     }
-    const activities: ProviderActivityRecord[] = [];
-    const seen = new Set<string>();
-    const pageSize = 99;
-    let complete = false;
-    for (let page = 0; page < 21; page++) {
-      const pageData = await get(`/activitylist-service/activities/search/activities?start=${page * pageSize}&limit=${pageSize}&startDate=${activityFromDate}&endDate=${activityToDate}&excludeChildren=true&sortOrder=asc`);
-      if (!Array.isArray(pageData) || pageData.length > pageSize) invalid();
-      if (activities.length + pageData.length > 2_000) invalid();
-      for (const value of pageData) {
-        const summary = asRecord(value);
-        const id = profileId(summary.activityId);
-        if (seen.has(id)) invalid();
-        seen.add(id);
-        const owner = profileId(summary.ownerId);
-        accountIds.add(owner);
-        const detail = asRecord(await get(`/activity-service/activity/${id}`));
-        if (profileId(detail.activityId) !== id || profileId(detail.userProfileId) !== owner) invalid();
-        const data = asRecord(detail.summaryDTO);
-        const activityTimezone = validTimezone(asRecord(detail.timeZoneUnitDTO).timeZone);
-        const occurredAt = gmtTimestamp(data.startTimeGMT);
-        const localDate = requiredString(data.startTimeLocal, 64).slice(0, 10);
-        if (!activityDates.includes(localDate) || dateInTimezone(occurredAt, activityTimezone) !== localDate) invalid();
-        const durationSeconds = numberOrNull(data.duration, 0, 604_800);
-        if (durationSeconds === null) invalid();
-        activities.push({
-          identity: id, fileType: "fit", occurredAt, localDate, timezone: activityTimezone,
-          name: requiredString(detail.activityName, 256), durationSeconds: Math.round(durationSeconds),
-          distanceMeters: numberOrNull(data.distance, 0, 10_000_000),
-          trainingLoad: null, trainingLoadBasis: null, trainingLoadBasisVersion: null,
-          averageHeartRate: numberOrNull(data.averageHR, 0, 300), maximumHeartRate: numberOrNull(data.maxHR, 0, 300),
-          deviceName: null, garminAttributed: isGarminManufacturer(optionalRecord(detail.metadataDTO).manufacturer ?? summary.manufacturer),
-          trainingStressScore: numberOrNull(data.trainingStressScore, 0, 10_000),
-          providerExerciseLoad: numberOrNull(data.activityTrainingLoad, 0, 100_000),
-          providerExerciseLoadBasis: data.activityTrainingLoad == null ? null : "garmin_activity_training_load_v1",
-          aerobicTrainingEffect: numberOrNull(data.trainingEffect, 0, 5), anaerobicTrainingEffect: numberOrNull(data.anaerobicTrainingEffect, 0, 5),
-          caloriesKcal: numberOrNull(data.calories, 0, 100_000), averagePowerWatts: numberOrNull(data.averagePower, 0, 10_000),
-          normalizedPowerWatts: numberOrNull(data.normalizedPower, 0, 10_000), maximumPowerWatts: numberOrNull(data.maxPower, 0, 10_000),
-          intensityFactor: data.intensityFactor == null ? null : numberOrNull(data.intensityFactor, 0, 1000)! / 100,
-          bodyBatteryDelta: numberOrNull(data.differenceBodyBattery, -100, 100)
-        });
-      }
-      if (pageData.length < pageSize) { complete = true; break; }
-    }
-    if (!complete || accountIds.size > 1) invalid();
+    connectedDays.reverse();
     this.assertScope(scope);
-    return { wellness, activities, connectedDays, bodyMeasurements: weighIns, incomplete, externalUserId: accountIds.values().next().value ?? null };
+    if (!complete) activities.length = 0;
+    if (!wellness.length && !weighIns.length && !activities.length) {
+      if (stopped) throw stopped;
+      if (issues.size && connectedDays.every(day => !Object.keys(day.fitness ?? {}).length && !Object.keys(day.nutrition ?? {}).length))
+        throw new IntegrationProviderError("provider_unavailable");
+    }
+    if (issues.size) Logger.warn({ event: "garmin_import_partial", issues: [...issues].sort() }, "GarminPersonalProvider");
+    return { wellness, activities, connectedDays, bodyMeasurements: weighIns, incomplete: issues.size > 0,
+      ...(stopped ? { deferActivityFiles: true } : {}), externalUserId: accountIds.values().next().value ?? null };
   }
 
   /** Downloads and validates the original ZIP; returns null only for an absent file or a valid ZIP without FIT. */
@@ -414,6 +534,16 @@ export class GarminPersonalProvider {
       throw new IntegrationProviderError(controller.signal.aborted ? "provider_timeout" : "provider_unavailable");
     } finally { clearTimeout(timeout); }
   }
+}
+
+// Garmin can return sleep recommendations before a measured night exists.
+// Never infer ownership or a date, or use these metadata to withdraw past sleep.
+const sleepMeasurements = ["sleepTimeSeconds", "deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds",
+  "awakeSleepSeconds", "dailyNapDTOS", "sleepScores", "avgHeartRate", "averageSpO2Value",
+  "lowestSpO2Value", "averageRespirationValue", "sleepStartTimestampGMT", "sleepEndTimestampGMT"];
+function isSleepMetadataOnly(row: RecordValue): boolean {
+  return row.calendarDate == null && row.userProfilePK == null && row.id == null &&
+    sleepMeasurements.every(key => row[key] == null);
 }
 
 function fingerprint(value: string): string { return createHash("sha256").update(value).digest("hex"); }

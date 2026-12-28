@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import type {
   DisconnectIntegration,
   GarminIntervalsConnection,
@@ -163,6 +163,13 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       const todayLabel = policy ? new Intl.DateTimeFormat("en-CA", { timeZone: policy.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(today) : isoDate(today);
       let rollingFrom = addDays(todayLabel, -reconciliationWindowDays);
       let rollingUntil = todayLabel;
+      // The cutover clock determines ownership, not the traveller's current day.
+      // Extend the upper bound only. The lower bound seeds historical replay.
+      if (this.context.providerKey === "garmin_personal" && policy?.role !== "source") {
+        const zone = await this.store!.personTimezone(connection.personId);
+        const localToday = zone ? dateAtTimezone(today.toISOString(), zone) : todayLabel;
+        if (localToday > rollingUntil) rollingUntil = localToday;
+      }
       if (policy && ["scheduled", "draining", "active"].includes(policy.state)) {
         if (policy.role === "target") rollingFrom = rollingFrom < policy.startsOn ? policy.startsOn : rollingFrom;
         else {
@@ -179,7 +186,7 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       if (rolling.complete) {
         await this.store!.markSyncSucceeded(connection.id, connection.consentId, rolling.changed);
       } else {
-        await this.store!.markSyncPartial(connection.id, connection.consentId);
+        await this.store!.markSyncPartial(connection.id, connection.consentId, rolling.changed);
       }
 
       if (
@@ -274,6 +281,8 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
       const outcome = await this.connectedData!.importBodyMeasurement(connectedOwner, measurement);
       changed = outcome === "created" || outcome === "corrected" || changed;
     }
+    let deferFiles = result.deferActivityFiles;
+    let complete = !result.incomplete && !deferFiles;
     for (const activity of result.activities) {
       if (!admitted(policy, activity.localDate, activity.occurredAt)) continue;
       const activityChecksum = normalizedChecksum(Object.fromEntries(
@@ -309,14 +318,25 @@ export class IntegrationService<Status extends IntegrationConnection = GarminInt
         intensityFactor: activity.intensityFactor ?? null, bodyBatteryDelta: activity.bodyBatteryDelta ?? null
       });
       if (outcome === "stopped") continue;
+      changed = outcome !== "unchanged" || changed;
       if (needsFit) {
+        // Leave the receipt pending. A later pass retries the same idempotent activity and FIT.
+        if (deferFiles) continue;
         fitBudget.remaining--;
-        changed = await this.importActivityRecovery(connection, token, activity.identity, inbox.receiptId, timezone!) || changed;
+        try {
+          changed = await this.importActivityRecovery(connection, token, activity.identity, inbox.receiptId, timezone!) || changed;
+        } catch (error) {
+          if (this.context.providerKey !== "garmin_personal" || !(error instanceof IntegrationProviderError) ||
+              error.failureCode === "authorization_required" || error.failureCode === "cutover_source_stopped") throw error;
+          Logger.warn({ event: "garmin_import_partial", issues: ["fit:" + error.failureCode] }, "IntegrationService");
+          complete = false;
+          deferFiles = error.failureCode === "provider_rate_limited";
+          continue;
+        }
       }
       await this.store!.completeInbox(connection.id, connection.consentId, inbox.receiptId);
-      changed = outcome !== "unchanged" || changed;
     }
-    return { changed, complete: !result.incomplete };
+    return { changed, complete };
   }
 
   private async importActivityRecovery(

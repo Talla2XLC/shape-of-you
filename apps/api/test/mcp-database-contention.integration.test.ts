@@ -68,14 +68,16 @@ beforeAll(async () => {
   const config: AppConfig = {
     NODE_ENV: "test", HOST: "127.0.0.1", PORT: 3000, DATABASE_URL: container.getConnectionUri(),
     LOG_LEVEL: "silent", PERSON_CONTEXT_MODE: "synthetic", SYNTHETIC_PERSON_ID: personId,
-    SHUTDOWN_TIMEOUT_MS: 1000
+    SHUTDOWN_TIMEOUT_MS: 1000, INTEGRATION_ENCRYPTION_ACTIVE_KEY_ID: "synthetic",
+    INTEGRATION_ENCRYPTION_KEY_RING: `synthetic:${Buffer.alloc(32, 193).toString("base64")}`
   };
   // Exercise deployed pool capacity while disabling background workers in the test app.
   database = createDatabase({ ...config, NODE_ENV: "production" });
   closePool = trackPoolShutdown(database.pool);
   await database.pool.query("insert into persons (id, kind, status) values ($1, 'real', 'active'), ($2, 'real', 'active')", [personId, otherPersonId]);
   const personContext = new RequestPersonContext(personId);
-  app = await buildApp({ config, database, personContext });
+  app = await buildApp({ config, database, personContext,
+    garminPersonalProvider: new GarminPersonalProvider({ fetch: vi.fn(async () => { throw Error("Unexpected background read"); }) }) });
   await app.get(DailyAssessmentService).updatePreferences({ timezone: "Europe/Belgrade" });
   await personContext.run(otherPersonId, () => app.get(DailyAssessmentService).updatePreferences({ timezone: "Europe/Belgrade" }));
   await personContext.run(otherPersonId, async () => {
@@ -597,10 +599,30 @@ it("imports historical Garmin updates on a scheduled pass and rereads both MCP b
     calories: { burnedTotal: 1700, burnedResting: 1500, burnedActive: 200 },
     wellnessChronology: { endTimestampGmt: partialCutoff, endTimestampLocal: `${date}T19:30:00` }, movement: { steps: { distanceInMeters: 500 } } };
   let profileTimezone = "UTC";
+  const watchDate = (await call("get_current_recovery_context", {}, otherToken)).structuredContent.localDate;
+  let watch: "off" | "full" | "partial" | "malformed" = "off";
   const provider = new GarminPersonalProvider({ fetch: vi.fn(async input => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/token")) return new Response(accessToken);
     if (url.pathname.endsWith("/settings")) return Response.json({ timeZone: profileTimezone });
+    if (watch !== "off" && url.searchParams.get("date") === watchDate) {
+      if (url.pathname.endsWith("/dailySleep") && watch === "malformed")
+        return Response.json({ calendarDate: watchDate, userProfilePK: 193, sleepTimeSeconds: -1 });
+      if (url.pathname.endsWith("/dailySleep")) return Response.json(watch === "full"
+        ? { calendarDate: watchDate, userProfilePK: 193, sleepTimeSeconds: 25200, dailyNapDTOS: [
+          { calendarDate: watchDate, userProfilePK: 193, napTimeSec: 1200,
+            napStartTimestampGMT: `${watchDate}T11:00:00Z`, napEndTimestampGMT: `${watchDate}T11:20:00Z` }
+        ] }
+        : { calendarDate: null, userProfilePK: null, id: null, sleepNeed: { actual: 480 } });
+      if (url.pathname.endsWith("/dailyHeartRate")) return Response.json({
+        calendarDate: watchDate, userProfilePK: 193, restingHeartRate: watch === "full" ? 51 : 52 });
+    }
+    if (watch !== "off" && url.pathname.includes("/hrv-service/") && url.pathname.endsWith(watchDate)) {
+      if (watch === "malformed") return Response.json({ hrvSummaries: [] });
+      return Response.json({ userProfilePk: 193, hrvSummaries: [
+        { calendarDate: watchDate, lastNightAvg: watch === "full" ? 71 : "malformed" }
+      ] });
+    }
     if (url.pathname.endsWith("/dailysummaries")) return Response.json({ data: [
       { calendarDate: date, userProfilePk: 193, ...summary },
       { calendarDate: stableDate, userProfilePk: 193, calories: { burnedTotal: 1800, burnedResting: 1800, burnedActive: 0 },
@@ -624,7 +646,7 @@ it("imports historical Garmin updates on a scheduled pass and rereads both MCP b
         quantity: 1, unit: "serving", amountDescription: null, estimateMethod: null, amountConfidence: null,
         nutrients: { caloriesKcal, proteinG: null, fatG: null, carbsG: null, fiberG: null, alcoholG: null, carbsBasis: null } }] });
   }
-  const scheduledPass = async () => {
+  const scheduledPass = async (partial = false) => {
     const previousSuccess = (await worker.status()).lastSuccessfulSyncAt;
     // Advance only this isolated connection to its next scheduled deadline; do not request a manual sync.
     await database.pool.query(`update integration_connections set next_attempt_at = case when person_id=$1
@@ -632,7 +654,9 @@ it("imports historical Garmin updates on a scheduled pass and rereads both MCP b
     expect(await worker.processNext("energy-test-worker", 60_000)).toBe(true);
     const status = await worker.status();
     expect(status.failureCode).toBeNull();
-    expect(status.lastSuccessfulSyncAt).not.toBe(previousSuccess);
+    if (partial) expect(status.lastSuccessfulSyncAt).toBe(previousSuccess);
+    else expect(status.lastSuccessfulSyncAt).not.toBe(previousSuccess);
+    return status;
   };
   const query = { localDate: anchor, timezone: "UTC" };
   const report = async (sessionToken = otherToken) => {
@@ -674,6 +698,46 @@ it("imports historical Garmin updates on a scheduled pass and rereads both MCP b
   expect(movementOnly).toMatchObject({ version: updated!.version + 1, energyEvidence: updated!.energyEvidence,
     values: { totalExpenditureKcal: 2200, movementDistanceMeters: 725 } });
   expect(await report()).toEqual(correctedReport);
+
+  watch = "full";
+  const healthy = await scheduledPass();
+  await database.pool.query(`update integration_connections set lifecycle='degraded', failure_code='provider_timeout'
+    where person_id=$1 and provider_key='garmin_personal'`, [otherPersonId]);
+  watch = "partial";
+  summary = { ...summary, calories: { burnedTotal: 2300, burnedResting: 1900, burnedActive: 400 } };
+  const partial = await scheduledPass(true);
+  expect(partial).toMatchObject({ lifecycle: "active", failureCode: null, historicalImport: healthy.historicalImport });
+  expect(partial.lastDataAt).not.toBe(healthy.lastDataAt);
+  const replay = await scheduledPass(true);
+  expect(replay.lastDataAt).toBe(partial.lastDataAt);
+  watch = "malformed";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retried = await scheduledPass(true);
+    expect(retried.lastDataAt).toBe(partial.lastDataAt);
+    expect(retried.historicalImport).toEqual(healthy.historicalImport);
+  }
+  expect((await report()).days[4]).toMatchObject({ garminTotalExpenditureKcal: 2300, balanceKcal: -400 });
+  const current = await call("get_current_recovery_context", {}, otherFreshToken);
+  const daily = await call("get_daily_decision_context", {}, otherToken);
+  for (const response of [current, daily]) expect(response.isError, response.content?.[0]?.text).not.toBe(true);
+  for (const recovery of [current.structuredContent, daily.structuredContent.recovery]) {
+    expect(recovery.localDate).toBe(watchDate);
+    expect(recovery.targetDateDelivery).toBe("supported_facts_present");
+    expect(recovery.metricDelivery).toEqual(expect.arrayContaining([
+      expect.objectContaining({ metric: "resting_heart_rate", state: "confirmed_present" }),
+      expect.objectContaining({ metric: "sleep", state: "retained_unconfirmed" }),
+      expect.objectContaining({ metric: "hrv_rmssd", state: "retained_unconfirmed" }),
+      expect.objectContaining({ metric: "sleep_score", state: "unknown" })
+    ]));
+    const observations = recovery.observations.items.map((row: { detail: unknown }) => row.detail);
+    expect(observations).toHaveLength(4);
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "sleep", totalSleepMinutes: 420 }),
+      expect.objectContaining({ type: "sleep", sleepKind: "nap", totalSleepMinutes: 20 }),
+      expect.objectContaining({ metric: "resting_heart_rate", value: 52 }),
+      expect.objectContaining({ metric: "hrv_rmssd", value: 71 })
+    ]));
+  }
 });
 
 async function occupyPool(): Promise<PoolClient[]> {
