@@ -13,33 +13,15 @@ the installed `$dreamteam` workflow and its managed tools. Canonical Wiki and
 ADR documents are ordinary Markdown files in the repository and follow the
 rules below.
 
-## IDE-Visible Primary Working Tree
+## Checkout and startup
 
-- Make every source-code, test, plan, ADR, and canonical documentation change
-  directly in the registered primary Shape of You working tree opened by the
-  operator in the IDE. Resolve its location from the local workspace configuration.
-- Keep operator-specific absolute filesystem paths out of tracked repository
-  files. Use repository-relative paths or portable configuration references.
-- Do not implement or retain project changes in `.codex/worktrees/**` or any
-  other hidden or secondary Git worktree.
-- If a Codex session starts in a generated secondary worktree, stop before the
-  first write and switch all repository operations to the primary working
-  tree.
-- The operator must be able to inspect every live change in the primary IDE
-  Git tree throughout implementation.
-
-## Session Start
-
-At the start of a session, use the installed DreamTeam wrappers to:
-
-1. run `dreamteam-memory doctor` and load contract defaults;
-2. restore pending wake context without dumping all memory;
-3. check `dreamteam-board`, `dreamteam-sources`, and the local DreamTeam storage;
-4. run `node scripts/validate-docs.mjs` before using canonical documentation;
-5. report degraded state instead of inventing missing context.
-
-The board, source registry, memory, and workflow state are managed by tools.
-Do not edit their internal storage directly.
+- Prefer the current safe checkout. Reuse an existing task worktree or use
+  a verified linked worktree when isolation is needed or explicitly requested.
+  Preserve concurrent work. Report the branch and exact path for review.
+  Keep operator-specific absolute paths out of tracked files.
+- Keep installed DreamTeam tools anchored at the original workspace. Use the
+  startup checks once. Before using canonical documentation, run
+  `node scripts/validate-docs.mjs`. Respect the managed Wiki freeze below.
 
 ## Canonical Wiki and ADR
 
@@ -73,20 +55,15 @@ Do not edit their internal storage directly.
 ## Architecture-First Rules
 
 - This is a long-term production project.
-- Do not write implementation code before explicit architecture approval.
-- Design every new entity before creating or implementing it.
-- Discuss every architecture change before applying it.
+- Within accepted architecture, a direct request authorizes an ordinary fix
+  and affected checks. No separate plan or architecture approval is needed.
+- Before a major change (see Architecture Review), obtain approval of the
+  plan and design. Design new domain entities first. Discuss and obtain
+  approval for architecture changes and their ADRs before implementation.
 - Compare alternatives before making a debatable decision.
 - If changing a decision within a year could be expensive, present alternatives
   and trade-offs before approval.
-- Record every architecture decision as a canonical ADR in `docs/adr/`.
-- Write plans and canonical ADRs in Russian so the operator can review and
-  approve decisions directly. Write canonical Wiki pages, guides, READMEs,
-  general templates, and other agent-facing documentation in English. The ADR
-  template is the intentional Russian-language exception.
-- Preserve technical names, API names, commands, paths, IDs, frontmatter keys,
-  controlled enum values, and validator-required ADR section headings when
-  translation would change the contract.
+- Follow the language rules below for plans, ADRs and Wiki.
 
 ## Planning
 
@@ -125,9 +102,7 @@ boundaries must not be implicitly shared between deployable services.
 - Update TSDoc when the documented contract changes.
 
 ## Delivery Gates
-
-- Architecture and ADR approval precede implementation.
-- Implementation requires an approved plan.
+- Apply the architecture and plan approvals above to the relevant scope.
 - Independent quality review follows developer work.
 - Every major task receives an Architecture Review before completion.
 - Before completion, verify accepted changes against canonical Wiki and ADR
@@ -142,9 +117,6 @@ boundaries must not be implicitly shared between deployable services.
   include a ready-to-copy, concise Conventional Commit message verified
   against the current diff. This is mandatory even when the operator did not
   ask to commit and no commit permission is being requested.
-- If a completion report does not include a commit message, it must explicitly
-  state why no commit is applicable (for example, there are no Git changes or
-  the scoped changes are already committed).
 - A proposed commit message is informational only and never authorizes
   staging, committing, pushing, tagging, releasing, or deploying; each action
   still requires its corresponding explicit approval.
