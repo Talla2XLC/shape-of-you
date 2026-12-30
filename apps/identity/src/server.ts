@@ -1,5 +1,7 @@
+import { lookup } from "node:dns/promises";
 import { createIdentityServer } from "./app.js";
 import { IdentityAuthenticationService } from "./authentication/service.js";
+import { createRecoveryMailer } from "./authentication/recovery-mail.js";
 import { SimpleWebAuthnAdapter } from "./authentication/webauthn-adapter.js";
 import { parseTotpKeyRing } from "./authentication/totp.js";
 import { loadIdentityConfig } from "./config.js";
@@ -9,6 +11,7 @@ import {
 } from "./database/context.js";
 import { OAuthBrowserUi } from "./oauth/browser-ui.js";
 import { OAuthClientStore } from "./oauth/client-store.js";
+import { startLogoutDelivery } from "./oauth/logout-delivery.js";
 import { OAuthRuntime } from "./oauth/runtime.js";
 import { OAuthSigningKeyStore } from "./oauth/signing-key-store.js";
 import {
@@ -16,7 +19,8 @@ import {
   parseOAuthSigningKeyRing
 } from "./oauth/signing-keys.js";
 
-async function main(): Promise<void> {
+/** Starts Identity with its configured outbound mail transport. */
+export async function startIdentity(): Promise<void> {
   const config = loadIdentityConfig();
   const totpKeyRing =
     config.IDENTITY_TOTP_ACTIVE_KEY_ID && config.IDENTITY_TOTP_ENCRYPTION_KEYS
@@ -33,8 +37,10 @@ async function main(): Promise<void> {
     database.pool,
     new SimpleWebAuthnAdapter(),
     config,
-    totpKeyRing
+    totpKeyRing,
+    createRecoveryMailer(config)
   );
+  let stopDelivery:(()=>void)|undefined;
   let oauthRuntime: OAuthRuntime | undefined;
   let oauthBrowserUi: OAuthBrowserUi | undefined;
   if (
@@ -56,6 +62,9 @@ async function main(): Promise<void> {
           }
         : undefined;
     await new OAuthSigningKeyStore(database.pool).reconcile(signingKeys, rotationPolicy);
+    if(config.BROWSER_AUTH_SERVICE_KEY && config.IDENTITY_OAUTH_ISSUANCE_DISABLED !== "true"){
+      stopDelivery=startLogoutDelivery(database.pool,config.IDENTITY_PUBLIC_ORIGIN,config.IDENTITY_OAUTH_RESOURCE,signingKeys);
+    }
     oauthRuntime = new OAuthRuntime({
       pool: database.pool,
       issuer: config.IDENTITY_PUBLIC_ORIGIN,
@@ -76,6 +85,10 @@ async function main(): Promise<void> {
       check: async () => checkIdentityDatabaseReadiness(database)
     },
     authentication,
+    serviceKey: config.BROWSER_AUTH_SERVICE_KEY,
+    ...(config.IDENTITY_TRUSTED_EDGE ? {
+      edgeAddresses: async () => (await lookup("edge", { all: true })).map(record => record.address)
+    } : {}),
     publicOrigin: config.IDENTITY_PUBLIC_ORIGIN,
     oauthIssuanceDisabled: config.IDENTITY_OAUTH_ISSUANCE_DISABLED === "true",
     ...(oauthBrowserUi ? { oauthBrowserUi } : {}),
@@ -88,6 +101,7 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
+    stopDelivery?.();
     process.stdout.write(
       `${JSON.stringify({ level: "info", message: "Identity graceful shutdown started", signal })}\n`
     );
@@ -162,7 +176,7 @@ async function main(): Promise<void> {
   );
 }
 
-main().catch((error: unknown) => {
+if (import.meta.main) startIdentity().catch((error: unknown) => {
   process.stderr.write(
     `${JSON.stringify({
       level: "fatal",

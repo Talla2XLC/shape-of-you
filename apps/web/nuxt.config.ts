@@ -6,6 +6,9 @@ export default defineNuxtConfig({
   nitro: { preset: "static" },
   runtimeConfig: {
     public: {
+      journalOrigin: process.env.NUXT_PUBLIC_JOURNAL_ORIGIN ??
+        (process.env.NUXT_PUBLIC_IDENTITY_ORIGIN?.startsWith("http://localhost:")
+          ? process.env.NUXT_PUBLIC_IDENTITY_ORIGIN : "https://staging.shape-of-you.ru"),
       identityOrigin:
         process.env.NUXT_PUBLIC_IDENTITY_ORIGIN ??
         "https://identity.staging.shape-of-you.ru"
@@ -30,6 +33,11 @@ export default defineNuxtConfig({
     head: {
       htmlAttrs: { lang: "en" },
       title: "Shape of You",
+      link: [
+        { rel: "icon", type: "image/png", sizes: "32x32", href: "/brand/favicon-light-32.png" },
+        { rel: "icon", type: "image/svg+xml", href: "/brand/favicon.svg" },
+        { rel: "apple-touch-icon", href: "/brand/app-light-180.png" }
+      ],
       meta: [
         { charset: "utf-8" },
         { name: "viewport", content: "width=device-width, initial-scale=1" },
@@ -38,7 +46,7 @@ export default defineNuxtConfig({
           content: "A calm, secure home for your fitness history and decisions."
         },
         { name: "referrer", content: "no-referrer" },
-        { name: "color-scheme", content: "dark" }
+        { name: "color-scheme", content: "light dark" }
       ]
     }
   }

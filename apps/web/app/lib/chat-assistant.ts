@@ -9,6 +9,6 @@ export const chatAssistantLaunchRoute = "/api/v1/chat-assistant/launch";
 
 /** Maps only controlled launcher reasons to user-safe stop messages. */
 export function chatAssistantStopMessage(value: unknown): string | null {
-  if (typeof value !== "string" || !(value in stopMessages)) return null;
+  if (typeof value !== "string" || !Object.prototype.hasOwnProperty.call(stopMessages, value)) return null;
   return stopMessages[value as keyof typeof stopMessages];
 }

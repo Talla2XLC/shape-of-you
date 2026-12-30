@@ -1,3 +1,4 @@
+import { journalScope } from "./session-scope";
 type Fetcher = (
   input: string | URL | Request,
   init?: RequestInit
@@ -16,14 +17,36 @@ export class BrowserSessionProbeError extends Error {
 export function createBrowserAuth(fetcher: Fetcher = globalThis.fetch.bind(globalThis)) {
   return {
     /** Returns whether the API recognizes one active HttpOnly browser session. */
-    async hasSession(): Promise<boolean> {
+    async hasSession(onLanguage?: (language: "ru" | "en") => void, onVersion?: (version:string,view:string)=>void): Promise<boolean> {
+      if (onVersion) journalScope.check();
       const response = await fetcher("/api/browser-auth/session", {
         credentials: "same-origin",
         headers: { accept: "application/json" },
         cache: "no-store"
       });
-      if (response.status === 204) return true;
+      if (onVersion) journalScope.check();
+      if (response.status === 204) {
+        onVersion?.(response.headers.get("x-journal-version")??"",response.headers.get("x-journal-view")??"");
+        onLanguage?.(response.headers.get("content-language") === "ru" ? "ru" : "en");
+        return true;
+      }
       if (response.status === 401) return false;
+      throw new BrowserSessionProbeError();
+    },
+
+    /** Requests a verified sign-out, accepting an already expired session. */
+    async signOut(csrf: string | null) {
+      if (!csrf) {
+        if (!await this.hasSession()) return;
+        throw new BrowserSessionProbeError();
+      }
+      const result = await fetcher("/api/browser-auth/sign-out", {
+        method: "POST", credentials: "same-origin", cache: "no-store",
+        headers: { "x-csrf-token": csrf }
+      });
+      if (result.status === 204) return;
+      // A refused write and an expired session both return 401. Only a separate read distinguishes them.
+      if (result.status === 401 && !await this.hasSession()) return;
       throw new BrowserSessionProbeError();
     },
 

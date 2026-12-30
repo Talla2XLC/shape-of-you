@@ -6,6 +6,8 @@ import {
   type GarminPersonalStatus
 } from "~/lib/integration-api";
 
+
+const { t, locale, translate } = useLanguage();
 const status = ref<GarminPersonalStatus | null>(null);
 const busy = ref(false);
 const message = ref("");
@@ -19,16 +21,27 @@ let refreshTimer: ReturnType<typeof setInterval> | undefined;
 let disposed = false;
 let requestGeneration = 0;
 
-async function refresh(silent = false): Promise<void> {
-  if (busy.value) return;
+const confirmation = ref<HTMLDialogElement>();
+const refreshing = ref(false);
+const statusError = ref("");
+async function refresh(): Promise<void> {
+  if (busy.value || refreshing.value) return;
+  refreshing.value = true;
   const generation = ++requestGeneration;
   try {
     const result = await garminPersonalApi.status();
-    if (!disposed && generation === requestGeneration) status.value = result;
+    if (!disposed && generation === requestGeneration) {
+      status.value = result;
+      statusError.value = "";
+    }
   } catch (error) {
-    if (!silent && !disposed && generation === requestGeneration) message.value = garminPersonalRequestMessage(error);
+    if (!disposed && generation === requestGeneration) statusError.value = garminPersonalRequestMessage(error);
+  } finally {
+    refreshing.value = false;
   }
 }
+
+useJournalForm(() => busy.value || apiKey.value.length > 0, refresh);
 
 onMounted(async () => {
   await refresh();
@@ -36,7 +49,7 @@ onMounted(async () => {
   if (!disposed) refreshTimer = setInterval(() => {
     if (syncPending.value || Date.now() >= nextIdleRefresh) {
       nextIdleRefresh = Date.now() + 30_000;
-      void refresh(true);
+      void refresh();
     }
   }, 5_000);
 });
@@ -47,12 +60,12 @@ watch(() => [status.value?.lastAttemptAt, status.value?.sync?.state], () => {
   if (!current || requestedAfterAttempt.value === undefined || current.sync?.state === "running" || current.sync?.state === "queued") return;
   if (current.sync?.state === "blocked") {
     requestedAfterAttempt.value = undefined;
-    syncResult.value = "Sync is unavailable. Check the connection status and Garmin key.";
+    syncResult.value = t('syncIsUnavailableCheckTheConnectionStatus');
   } else if (current.lastAttemptAt && current.lastAttemptAt !== requestedAfterAttempt.value) {
     requestedAfterAttempt.value = undefined;
-    syncResult.value = current.failureCode ? `Sync did not complete. ${garminPersonalFailureReason(current.failureCode)}`
-      : current.lastSuccessfulSyncAt === current.lastAttemptAt ? "Sync completed successfully."
-      : "Sync checked available data, but some imports remain incomplete. An automatic retry is scheduled.";
+    syncResult.value = current.failureCode ? t('syncDidNotComplete') + translate(garminPersonalFailureReason(current.failureCode) ?? "")
+      : current.lastSuccessfulSyncAt === current.lastAttemptAt ? t('syncCompletedSuccessfully')
+      : t('syncCheckedAvailableDataButSomeImports');
   }
 });
 
@@ -69,7 +82,7 @@ async function syncNow(): Promise<void> {
   } catch {
     if (!disposed && generation === requestGeneration) {
       requestedAfterAttempt.value = undefined;
-      message.value = "The sync request could not be confirmed. Check the connection status before trying again.";
+      message.value = t('theSyncRequestCouldNotBeConfirmed');
     }
   } finally {
     if (!disposed && generation === requestGeneration) busy.value = false;
@@ -130,7 +143,7 @@ async function disconnect(): Promise<void> {
 
 async function importHistory(): Promise<void> {
   if (busy.value) return;
-  if (!window.confirm("Import all available Garmin training and wellness history? This may take some time.")) return;
+  if (!window.confirm(t('importAllAvailableGarminTrainingAndWellness'))) return;
   const generation = ++requestGeneration;
   busy.value = true;
   message.value = "";
@@ -162,9 +175,9 @@ async function erase(): Promise<void> {
 }
 
 function formatted(value: string | null): string {
-  if (!value) return "Not yet";
+  if (!value) return t('notYet');
   const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "Unknown" : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  return Number.isNaN(date.valueOf()) ? t('unknown') : new Intl.DateTimeFormat(locale.value, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 </script>
 
@@ -179,7 +192,7 @@ function formatted(value: string | null): string {
         Garmin
       </h2>
       <p class="item-meta">
-        Your Garmin account connects directly to Shape of You.
+        {{ t('yourGarminAccountConnectsDirectlyToShape') }}
       </p>
     </header>
     <StatusNotice
@@ -187,11 +200,25 @@ function formatted(value: string | null): string {
       kind="error"
       :message="message"
     />
-    <p v-if="!status && !message">
-      Loading Garmin connection…
+    <div v-if="statusError">
+      <StatusNotice
+        kind="error"
+        :message="statusError"
+      />
+      <button
+        class="button button-secondary"
+        type="button"
+        :disabled="refreshing || busy"
+        @click="refresh"
+      >
+        {{ t('tryAgain') }}
+      </button>
+    </div>
+    <p v-if="!status && !statusError">
+      {{ t('loadingGarminConnection') }}
     </p>
     <p v-else-if="status?.lifecycle === 'unavailable'">
-      Direct Garmin connection is currently unavailable.
+      {{ t('directGarminConnectionIsCurrentlyUnavailable') }}
     </p>
     <template v-else-if="status">
       <p
@@ -199,37 +226,37 @@ function formatted(value: string | null): string {
         role="status"
       >
         <template v-if="status.sync?.state === 'running'">
-          Connected. Syncing with Garmin…
+          {{ t('connectedSyncingWithGarmin') }}
         </template>
         <template v-else-if="status.sync?.state === 'queued'">
-          Connected. Waiting to sync with Garmin…
+          {{ t('connectedWaitingToSyncWithGarmin') }}
         </template>
         <template v-else-if="status.lifecycle === 'degraded'">
-          Garmin needs attention. {{ garminPersonalFailureReason(status.failureCode) }}
+          {{ t('garminNeedsAttention') }} {{ translate(garminPersonalFailureReason(status.failureCode) ?? "") }}
         </template>
         <template v-else-if="!status.lastDataAt">
-          Connected, no data yet.
+          {{ t('connectedNoDataYet') }}
         </template>
         <template v-else>
-          Connected. Your Garmin data syncs automatically.
+          {{ t('connectedYourGarminDataSyncsAutomatically') }}
         </template>
       </p>
       <p v-else-if="status.lifecycle === 'connecting'">
-        Garmin access is being prepared. This page updates automatically.
+        {{ t('garminAccessIsBeingPreparedThisPage') }}
       </p>
       <p v-else>
-        Garmin is not connected.
+        {{ t('garminIsNotConnected') }}
       </p>
       <dl
         v-if="connected || status.connectedAt"
         class="garmin-sync-details"
       >
-        <div><dt>Last successful sync</dt><dd>{{ formatted(status.lastSuccessfulSyncAt) }}</dd></div>
-        <div><dt>Last new data</dt><dd>{{ formatted(status.lastDataAt) }}</dd></div>
-        <div><dt>Last sync attempt</dt><dd>{{ formatted(status.lastAttemptAt) }}</dd></div>
+        <div><dt>{{ t('lastSuccessfulSync') }}</dt><dd>{{ formatted(status.lastSuccessfulSyncAt) }}</dd></div>
+        <div><dt>{{ t('lastNewData') }}</dt><dd>{{ formatted(status.lastDataAt) }}</dd></div>
+        <div><dt>{{ t('lastSyncAttempt') }}</dt><dd>{{ formatted(status.lastAttemptAt) }}</dd></div>
       </dl>
       <form
-        v-if="(!connected && status.lifecycle !== 'connecting') || editing"
+        v-if="(!connected && status.lifecycle !== 'connecting') || editing || apiKey.length > 0"
         autocomplete="off"
         @submit.prevent="connect"
       >
@@ -238,10 +265,10 @@ function formatted(value: string | null): string {
             href="https://connect.garmin.com/app/settings/personalApiToken"
             target="_blank"
             rel="noreferrer noopener"
-          >Create a personal API key in Garmin</a>, then paste it here. Your Garmin password is never needed.
+          >{{ t('createAPersonalApiKeyInGarmin') }}</a>{{ t('thenPasteItHereYourGarminPassword') }}
         </p>
         <div class="field">
-          <label for="garmin-personal-key">Garmin personal API key</label>
+          <label for="garmin-personal-key">{{ t('garminPersonalApiKey') }}</label>
           <input
             id="garmin-personal-key"
             v-model="apiKey"
@@ -260,8 +287,7 @@ function formatted(value: string | null): string {
           id="garmin-personal-consent"
           class="item-meta"
         >
-          By connecting, you allow Shape of You to read and sync your Garmin wellness and recovery, training, weight and body composition, nutrition and hydration data.
-          Your key is stored securely and is never shown again.
+          {{ t('byConnectingYouAllowShapeOfYou') }}
         </p>
         <div class="button-row">
           <button
@@ -269,7 +295,7 @@ function formatted(value: string | null): string {
             type="submit"
             :disabled="busy || !apiKey.trim()"
           >
-            {{ busy ? "Connecting…" : connected ? "Update Garmin key" : "Connect Garmin" }}
+            {{ busy ? t('connecting') : connected ? t('updateGarminKey') : t('connectGarmin') }}
           </button>
           <button
             class="button button-secondary compact-button"
@@ -277,12 +303,12 @@ function formatted(value: string | null): string {
             :disabled="busy"
             @click="cancel"
           >
-            Cancel
+            {{ t('cancel') }}
           </button>
         </div>
       </form>
       <div
-        v-if="connected && !editing"
+        v-if="connected && !editing && !apiKey"
         class="connection-actions"
       >
         <button
@@ -292,7 +318,7 @@ function formatted(value: string | null): string {
           aria-describedby="garmin-sync-progress"
           @click="syncNow"
         >
-          {{ status.sync?.state === 'running' ? 'Syncing…' : syncPending ? 'Sync requested…' : 'Sync now' }}
+          {{ status.sync?.state === 'running' ? t('syncing') : syncPending ? t('syncRequested') : t('syncNow') }}
         </button>
         <button
           class="button button-secondary compact-button"
@@ -300,15 +326,16 @@ function formatted(value: string | null): string {
           :disabled="busy"
           @click="editing = true"
         >
-          Update Garmin key
+          {{ t('updateGarminKey') }}
         </button>
         <button
           class="button button-secondary compact-button"
           type="button"
           :disabled="busy"
-          @click="disconnect"
+          aria-haspopup="dialog"
+          @click="confirmation?.showModal()"
         >
-          Disconnect Garmin
+          {{ t('disconnectGarmin') }}
         </button>
       </div>
       <p
@@ -321,66 +348,65 @@ function formatted(value: string | null): string {
           {{ syncResult }}
         </template>
         <template v-else-if="status.sync?.state === 'running'">
-          Import is in progress. This page updates automatically.
+          {{ t('importIsInProgressThisPageUpdates') }}
         </template>
         <template v-else-if="status.sync?.state === 'queued'">
-          Your sync is queued. This page updates automatically.
+          {{ t('yourSyncIsQueuedThisPageUpdates') }}
         </template>
         <template v-else-if="status.sync?.state === 'scheduled'">
-          {{ syncPending ? 'Sync requested. Next attempt:' : 'Next automatic sync:' }} {{ formatted(status.sync.nextAttemptAt) }}
+          {{ syncPending ? t('syncRequestedNextAttempt') : t('nextAutomaticSync') }} {{ formatted(status.sync.nextAttemptAt) }}
         </template>
         <template v-else-if="status.sync?.state === 'blocked'">
-          Sync is unavailable. Check your Garmin access.
+          {{ t('syncIsUnavailableCheckYourGarminAccess') }}
         </template>
         <template v-else>
-          Sync status is temporarily unavailable. This page will retry automatically.
+          {{ t('syncStatusIsTemporarilyUnavailableThisPage') }}
         </template>
       </p>
       <p
         v-if="status.recoveryConnectionId"
         class="item-meta"
       >
-        Disconnecting stops new imports and removes the key from Shape of You. Your imported history stays.
-        You can also revoke the personal API key in Garmin settings.
+        {{ t('disconnectingStopsNewImportsAndRemovesThe') }}
       </p>
       <div
         v-if="connected"
         class="historical-import"
         aria-live="polite"
       >
-        <h3>Garmin history</h3>
+        <h3>{{ t('garminHistory') }}</h3>
         <p
           v-if="status.historicalImport.scopeFromDate && status.historicalImport.scopeFromDate !== '2000-01-01'"
           class="item-meta"
         >
-          Garmin imports cover dates from {{ status.historicalImport.scopeFromDate }}. Your earlier history is preserved.
+          {{ t('garminImportsCoverDatesFrom') }} {{ status.historicalImport.scopeFromDate }}{{ t('yourEarlierHistoryIsPreserved') }}
         </p>
         <p
           v-if="status.historicalImport.status === 'running'"
           class="item-meta"
         >
-          Importing Garmin history.<template v-if="status.historicalImport.processedThroughDate">
-            Checked back through {{ status.historicalImport.processedThroughDate }}.
+          {{ t('importingGarminHistory') }}<template v-if="status.historicalImport.processedThroughDate">
+            {{ t('checkedBackThrough') }} {{ status.historicalImport.processedThroughDate }}.
           </template>
-          {{ garminPersonalFailureReason(status.historicalImport.failureCode) }}
+          {{ translate(garminPersonalFailureReason(status.historicalImport.failureCode) ?? "") }}
         </p>
         <p
           v-else-if="status.historicalImport.status === 'completed'"
           class="item-meta"
         >
-          Garmin history import completed {{ formatted(status.historicalImport.completedAt) }}.
+          {{ t('garminHistoryImportCompleted') }} {{ formatted(status.historicalImport.completedAt) }}.
         </p>
         <p
           v-else-if="status.historicalImport.status === 'failed'"
           class="item-meta"
         >
-          Garmin history import stopped. {{ garminPersonalFailureReason(status.historicalImport.failureCode) }}
+          {{ t('garminHistoryImportStopped') }} {{ translate(garminPersonalFailureReason(status.historicalImport.failureCode) ?? "") }}
         </p>
         <p
           v-else
           class="item-meta"
         >
-          Older history is imported only when you request it.
+          {{ t('olderHistoryIsImportedOnlyWhenYou') }}
         </p>
         <button
           class="button button-secondary compact-button"
@@ -388,7 +414,7 @@ function formatted(value: string | null): string {
           :disabled="busy || status.historicalImport.status === 'running'"
           @click="importHistory"
         >
-          {{ status.historicalImport.status === "running" ? "Importing Garmin history…" : "Import Garmin history…" }}
+          {{ status.historicalImport.status === "running" ? t('importingGarminHistoryPending') : t('importGarminHistory') }}
         </button>
       </div>
       <section
@@ -397,10 +423,10 @@ function formatted(value: string | null): string {
         aria-labelledby="garmin-personal-erasure-title"
       >
         <h3 id="garmin-personal-erasure-title">
-          Delete Garmin imported data
+          {{ t('deleteGarminImportedData') }}
         </h3>
         <p class="item-meta">
-          Permanently remove data imported through this connection. Fresh passkey confirmation is required.
+          {{ t('permanentlyRemoveDataImportedThroughThisConnection') }}
         </p>
         <button
           class="button button-danger-outline compact-button"
@@ -408,9 +434,36 @@ function formatted(value: string | null): string {
           :disabled="busy"
           @click="erase"
         >
-          Delete Garmin imported data…
+          {{ t('deleteGarminImportedDataAction') }}
         </button>
       </section>
+      <dialog
+        ref="confirmation"
+        class="panel"
+        aria-labelledby="confirm-disconnect"
+      >
+        <h2 id="confirm-disconnect">
+          {{ t('confirmDisconnectGarmin') }}
+        </h2>
+        <p>{{ t('syncWillStopAndYourKeyWill') }}</p>
+        <div class="button-row">
+          <button
+            type="button"
+            class="button button-secondary"
+            @click="confirmation?.close()"
+          >
+            {{ t('cancel') }}
+          </button>
+          <button
+            type="button"
+            class="button button-danger"
+            :disabled="busy || !connected"
+            @click="confirmation?.close(); disconnect()"
+          >
+            {{ t('confirmDisconnect') }}
+          </button>
+        </div>
+      </dialog>
     </template>
   </article>
 </template>

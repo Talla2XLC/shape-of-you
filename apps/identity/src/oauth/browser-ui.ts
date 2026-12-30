@@ -60,7 +60,7 @@ export class OAuthBrowserUi {
       }
     } catch (error) {
       if (!(error instanceof errors.SessionNotFound)) throw error;
-      writeUnavailableInteraction(response);
+      writeUnavailableInteraction(response, browserLanguage(request));
       return true;
     }
     response.writeHead(405, { allow: actionRoute ? "POST" : "GET" });
@@ -95,6 +95,7 @@ export class OAuthBrowserUi {
       details.params.prompt.split(/\s+/u).includes("login") &&
       (details.params.max_age === 0 || details.params.max_age === "0");
     const html = renderPage({
+      language: session?.language ?? browserLanguage(request),
       clientName: typeof client.client_name === "string" ? client.client_name : clientId,
       csrfToken: requiresFreshPasskey ? null : csrfToken,
       interactionCredential,
@@ -145,7 +146,7 @@ export class OAuthBrowserUi {
       return;
     }
     if (body.action === "deny") {
-      await this.completeConsent(request, response, {
+      await this.completeConsent(request, response, session.language, {
         error: "access_denied",
         error_description: "End-user denied access"
       });
@@ -162,7 +163,7 @@ export class OAuthBrowserUi {
       existingGrantId: details.grantId,
       scopes
     });
-    await this.completeConsent(request, response, {
+    await this.completeConsent(request, response, session.language, {
       consent: { grantId }
     });
   }
@@ -170,6 +171,7 @@ export class OAuthBrowserUi {
   private async completeConsent(
     request: IncomingMessage,
     response: ServerResponse,
+    language: "en" | "ru",
     result: Parameters<OAuthRuntime["saveBrowserConsent"]>[2]
   ): Promise<void> {
     const returnTo = await this.dependencies.runtime.saveBrowserConsent(request, response, result);
@@ -189,11 +191,19 @@ export class OAuthBrowserUi {
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY"
     });
-    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Continue · Shape of You</title></head><body><p>Returning to your app…</p><a href="${escapeHtml(resume.href)}">Continue</a><script nonce="${nonce}">location.replace(${JSON.stringify(resume.href)})</script></body></html>`);
+    response.end(`<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Shape of You</title></head><body><p>${language === "ru" ? "Возвращаемся в приложение…" : "Returning to your app…"}</p><a href="${escapeHtml(resume.href)}">${language === "ru" ? "Продолжить" : "Continue"}</a><script nonce="${nonce}">location.replace(${JSON.stringify(resume.href)})</script></body></html>`);
   }
 }
 
-function writeUnavailableInteraction(response: ServerResponse): void {
+function browserLanguage(request: IncomingMessage): "en" | "ru" {
+  return /^ru(?:[-,;]|$)/iu.test(request.headers["accept-language"] ?? "") ? "ru" : "en";
+}
+
+function writeUnavailableInteraction(response: ServerResponse, language: "en" | "ru"): void {
+  const title = language === "ru" ? "Запрос недоступен" : "Connection request unavailable";
+  const message = language === "ru"
+    ? "Запрос устарел или недоступен. Вернитесь в приложение и начните подключение заново."
+    : "This authorization request has expired or is no longer available. Return to the app and start the connection again.";
   response.writeHead(410, {
     "cache-control": "no-store",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -202,7 +212,7 @@ function writeUnavailableInteraction(response: ServerResponse): void {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY"
   });
-  response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Connection request unavailable · Shape of You</title></head><body><main><h1>Connection request unavailable</h1><p>This authorization request has expired or is no longer available. Return to the app and start the connection again.</p></main></body></html>`);
+  response.end(`<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Shape of You</title></head><body><main><h1>${title}</h1><p>${message}</p></main></body></html>`);
 }
 
 async function optionalSession(
@@ -243,6 +253,7 @@ async function readSubmission(request: IncomingMessage): Promise<unknown> {
 }
 
 function renderPage(input: {
+  readonly language: "en" | "ru";
   readonly clientName: string;
   readonly csrfToken: string | null;
   readonly interactionCredential: string;
@@ -252,31 +263,35 @@ function renderPage(input: {
   readonly durableConnection: boolean;
   readonly session: OAuthBrowserSession | null;
 }): string {
-  const title = input.prompt === "login" ? "Sign in" : "Authorize access";
+  const ru = input.language === "ru";
+  const client = escapeHtml(input.clientName);
+  const title = input.prompt === "login"
+    ? ru ? "Вход" : "Sign in"
+    : ru ? "Подтвердите доступ" : "Authorize access";
   const description = input.prompt === "login"
-    ? `Continue to ${escapeHtml(input.clientName)} with your Shape of You account.`
-    : `${escapeHtml(input.clientName)} requests the following access:`;
+    ? ru ? `Войдите в ${client} через аккаунт Shape of You.` : `Continue to ${client} with your Shape of You account.`
+    : ru ? `${client} запрашивает доступ` : `${client} requests the following access:`;
   const visibleScopes = input.durableConnection
     ? [...new Set([...input.scopes, "offline_access"])]
     : input.scopes;
   const scopeItems = input.prompt === "consent"
-    ? `<ul>${visibleScopes.map((scope) => `<li>${escapeHtml(scopeLabel(scope))}</li>`).join("")}</ul>`
+    ? `<ul>${visibleScopes.map((scope) => `<li>${escapeHtml(scopeLabel(scope, ru))}</li>`).join("")}</ul>`
     : "";
   const authenticatedAction = input.session && input.csrfToken
     ? input.prompt === "login"
-      ? `<button id="continue" type="button">Continue as ${escapeHtml(input.session.displayName)}</button>`
-      : `<form id="consent" method="post" action="/oauth/interaction/${escapeHtml(input.interactionCredential)}/consent"><input type="hidden" name="csrfToken" value="${escapeHtml(input.csrfToken)}"><button name="action" value="allow" type="submit">Allow</button><button name="action" value="deny" type="submit" class="secondary">Deny</button></form>`
-    : `<button id="passkey" type="button">Sign in with a passkey</button>`;
+      ? `<button id="continue" type="button">${ru ? "Продолжить как" : "Continue as"} ${escapeHtml(input.session.displayName)}</button>`
+      : `<form id="consent" method="post" action="/oauth/interaction/${escapeHtml(input.interactionCredential)}/consent"><input type="hidden" name="csrfToken" value="${escapeHtml(input.csrfToken)}"><button name="action" value="allow" type="submit">${ru ? "Разрешить" : "Allow"}</button><button name="action" value="deny" type="submit" class="secondary">${ru ? "Отклонить" : "Deny"}</button></form>`
+    : `<button id="passkey" type="button">${ru ? "Войти с ключом доступа" : "Sign in with a passkey"}</button>`;
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="${input.language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · Shape of You</title>
-<style nonce="${input.nonce}">body{font:16px system-ui,sans-serif;background:#f4f5f7;color:#17191c;margin:0;display:grid;min-height:100vh;place-items:center}.card{background:#fff;border:1px solid #dfe3e8;border-radius:16px;box-shadow:0 12px 36px #10182818;max-width:440px;padding:32px;width:calc(100% - 48px)}h1{margin:0 0 12px;font-size:26px}p{line-height:1.5;color:#475467}ul{padding-left:22px;line-height:1.7}button{background:#111827;color:#fff;border:0;border-radius:10px;cursor:pointer;font:inherit;font-weight:650;margin:8px 8px 0 0;padding:12px 18px}.secondary{background:#e5e7eb;color:#111827}.error{color:#b42318;min-height:24px}</style></head>
+<style nonce="${input.nonce}">*{box-sizing:border-box}body{font:16px system-ui,sans-serif;background:#faf6ef;color:#341f32;margin:0;display:grid;min-height:100vh;place-items:center}.card{background:#fffdfa;border:1px solid #e8dfd8;border-radius:26px;max-width:480px;padding:clamp(20px,5vw,36px);width:calc(100% - 32px);overflow-wrap:anywhere}h1{margin:0 0 12px;font-size:30px;letter-spacing:-.04em}p{line-height:1.5}ul{padding-left:22px;line-height:1.7}button{background:#341f32;color:#fff;border:0;border-radius:24px;cursor:pointer;font:inherit;font-weight:650;margin:8px 8px 0 0;padding:12px 18px}.secondary{background:#f3eae4;color:#341f32}.error{color:#942516}.error:empty{display:none}@media(prefers-color-scheme:dark){body{background:#201820;color:#fff6ee}.card{background:#302431;border-color:#51404c}button{background:#ffb397;color:#24141e}.secondary{background:#51404c;color:white}.error{color:#ffb397}}</style></head>
 <body><main class="card"><h1>${title}</h1><p>${description}</p>${scopeItems}<p id="error" class="error" role="alert"></p>${authenticatedAction}</main>
 <script nonce="${input.nonce}">
 const interaction=${JSON.stringify(input.interactionCredential)};const prompt=${JSON.stringify(input.prompt)};let csrf=${JSON.stringify(input.csrfToken)};
 const from64=v=>Uint8Array.from(atob(v.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(v.length/4)*4,'=')),c=>c.charCodeAt(0));
 const to64=v=>btoa(String.fromCharCode(...new Uint8Array(v))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
-const fail=e=>{document.getElementById('error').textContent=e instanceof Error?e.message:'Request failed'};
+const fail=()=>{document.getElementById('error').textContent=${JSON.stringify(ru ? "Не удалось подтвердить вход. Попробуйте ещё раз." : "Could not confirm sign-in. Please try again.")}};
 async function submit(route,action){const r=await fetch('/oauth/interaction/'+interaction+'/'+route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({csrfToken:csrf,action}),redirect:'follow'});if(r.redirected){location.assign(r.url);return}if(!r.ok)throw new Error('Authorization request failed')}
 async function passkey(){const o=await fetch('/v1/webauthn/authentication/options',{method:'POST'}).then(r=>r.json());const p=o.options;p.challenge=from64(p.challenge);if(p.allowCredentials)p.allowCredentials=p.allowCredentials.map(x=>({...x,id:from64(x.id)}));const c=await navigator.credentials.get({publicKey:p});const response={id:c.id,rawId:to64(c.rawId),type:c.type,response:{authenticatorData:to64(c.response.authenticatorData),clientDataJSON:to64(c.response.clientDataJSON),signature:to64(c.response.signature),userHandle:c.response.userHandle?to64(c.response.userHandle):undefined},clientExtensionResults:c.getClientExtensionResults(),authenticatorAttachment:c.authenticatorAttachment};const r=await fetch('/v1/webauthn/authentication/verify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({challengeId:o.challengeId,...(prompt==='consent'?{oauthInteractionCredential:interaction}:{}),response})});const body=await r.json();if(!r.ok)throw new Error(body.message||'Passkey sign-in failed');csrf=body.csrfToken;if(prompt==='consent'){location.reload();return}await submit('login')}
 document.getElementById('passkey')?.addEventListener('click',()=>passkey().catch(fail));document.getElementById('continue')?.addEventListener('click',()=>submit('login').catch(fail));
@@ -284,22 +299,22 @@ let consentPending=false;document.getElementById('consent')?.addEventListener('s
 </script></body></html>`;
 }
 
-function scopeLabel(scope: string): string {
+function scopeLabel(scope: string, ru: boolean): string {
   return {
-    "body-measurement:write": "Record body measurements",
-    "daily-context-note:write": "Record daily context notes",
-    "daily-recommendation-feedback:write": "Record feedback on daily recommendations",
-    "meal:write": "Record meals",
-    "nutrition-target:write": "Update your daily fiber target",
-    "coaching-rules:write": "Update your adaptive coaching rules",
-    "physical-goals:write": "Save and manage your physical goals",
-    "offline_access": "Keep this connection active",
-    "openid": "Sign you in",
-    "person:read": "Read your profile",
-    "person-timezone:write": "Update your current timezone",
-    "recovery:write": "Record recovery observations",
-    "weight:write": "Record weight",
-    "workout:write": "Record workouts"
+    "body-measurement:write": ru ? "Записывать параметры тела" : "Record body measurements",
+    "daily-context-note:write": ru ? "Добавлять заметки за день" : "Record daily context notes",
+    "daily-recommendation-feedback:write": ru ? "Сохранять отзывы о рекомендациях за день" : "Record feedback on daily recommendations",
+    "meal:write": ru ? "Записывать приёмы пищи" : "Record meals",
+    "nutrition-target:write": ru ? "Обновлять дневную цель по клетчатке" : "Update your daily fiber target",
+    "coaching-rules:write": ru ? "Изменять персональные правила тренера" : "Update your adaptive coaching rules",
+    "physical-goals:write": ru ? "Управлять целями физической формы" : "Save and manage your physical goals",
+    "offline_access": ru ? "Поддерживать подключение активным" : "Keep this connection active",
+    "openid": ru ? "Выполнять вход" : "Sign you in",
+    "person:read": ru ? "Читать профиль" : "Read your profile",
+    "person-timezone:write": ru ? "Обновлять текущий часовой пояс" : "Update your current timezone",
+    "recovery:write": ru ? "Записывать данные восстановления" : "Record recovery observations",
+    "weight:write": ru ? "Записывать вес" : "Record weight",
+    "workout:write": ru ? "Записывать тренировки" : "Record workouts"
   }[scope] ?? scope;
 }
 

@@ -393,6 +393,23 @@ describe("Nutrition PostgreSQL vertical", () => {
     expect(list.json().items.map((item: { id: string }) => item.id)).toEqual([
       correction.json().id
     ]);
+
+    // Range reads batch item loading but retain per-meal totals and correction visibility.
+    const occurredAt = "2026-08-01T06:00:00.000Z";
+    const next = await fastify.inject({
+      method: "POST", url: "/v1/nutrition/meals",
+      payload: {
+        ...mealPayload, occurredAt, dedupeKey: "nutrition:meal:next-day",
+        sourceReference: { ...mealPayload.sourceReference, occurredAt }
+      }
+    });
+    expect(next.statusCode, next.body).toBe(201);
+    const range = await fastify.inject({
+      method: "GET", url: "/v1/progress-overview?from=2026-07-31&to=2026-08-01&timezone=UTC"
+    });
+    expect(range.statusCode, range.body).toBe(200);
+    expect(range.json().metrics.find((item: { key: string }) => item.key === "calories_kcal").points)
+      .toEqual([{ localDate: "2026-07-31", value: 180 }, { localDate: "2026-08-01", value: 240 }]);
   });
 
   it("captures an unknown cappuccino and supersedes it after a later correction", async () => {

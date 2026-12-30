@@ -107,16 +107,24 @@ export class OAuthRuntime {
         rpInitiatedLogout: { enabled: false },
         userinfo: { enabled: false }
       },
-      findAccount: async (_context, accountId) => {
-        const result = await dependencies.pool.query<{ subject: string }>(
-          "select subject from identity_accounts where id = $1 and status = 'active'",
+      claims: { openid: ["sub", "locale", "sid"] },
+      findAccount: async (context, accountId) => {
+        const result = await dependencies.pool.query<{ subject: string; language: string }>(
+          "select subject, language from identity_accounts where id = $1 and status = 'active'",
           [accountId]
         );
         const row = result.rows[0];
         if (!row) return undefined;
         return {
           accountId,
-          claims: async () => ({ sub: accountId })
+          claims: async (use) => {
+            const callback = new URL("/api/browser-auth/callback", dependencies.resource).href;
+            const web = context.oidc.client?.redirectUris?.includes(callback);
+            if (use !== "id_token" || !web) return { sub: accountId };
+            const sid = context.oidc.authorizationCode?.sessionUid;
+            if (!sid) throw new Error("Missing browser session binding");
+            return { sub: accountId, locale: row.language, sid };
+          }
         };
       },
       formats: {
@@ -132,6 +140,7 @@ export class OAuthRuntime {
             const row = result.rows[0];
             if (!row) throw new Error("OAuth access-token account is unavailable");
             structured.payload.sub = row.id;
+            if ("grantId" in token && typeof token.grantId==="string") structured.payload.soy_grant=token.grantId;
             return structured;
           }
         }

@@ -52,7 +52,7 @@ function requirePasskeySupport(): void {
  */
 export async function registerPasskey(
   api: IdentityApi,
-  input: { readonly bearer?: string; readonly csrf?: string; readonly label?: string }
+  input: { readonly bearer?: string; readonly csrf?: string; readonly label?: string; readonly language?: "en" | "ru" }
 ): Promise<void> {
   requirePasskeySupport();
   const ceremony = await api.registrationOptions(input);
@@ -85,6 +85,19 @@ export async function authenticateWithPasskey(api: IdentityApi): Promise<void> {
     await api.verifyAuthentication(ceremony.challengeId, response);
   } catch (error) {
     if (error instanceof Error && error.name === "IdentityApiError") throw error;
+    throw mapBrowserError(error);
+  }
+}
+
+/** Confirms one sensitive action without switching accounts or creating another login. */
+export async function confirmAction(api:IdentityApi,purpose:string,csrf:string):Promise<string> {
+  requirePasskeySupport();
+  const ceremony=await api.confirmationOptions(purpose,csrf);
+  try {
+    const assertion=await startAuthentication({optionsJSON:ceremony.options});
+    return await api.confirm(purpose,csrf,ceremony.challengeId,assertion);
+  } catch(error) {
+    if(error instanceof Error && error.name==="IdentityApiError") throw error;
     throw mapBrowserError(error);
   }
 }

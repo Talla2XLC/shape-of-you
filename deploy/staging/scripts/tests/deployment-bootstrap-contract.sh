@@ -75,6 +75,10 @@ write_identity_request() {
     printf 'IDENTITY_CHATGPT_REDIRECT_URI=%s\n' "$callback"
     printf '%s\n' 'IDENTITY_WEB_REDIRECT_URI=https://staging.shape-of-you.ru/api/browser-auth/callback'
     printf '%s\n' 'API_BROWSER_SESSION_KEYS=fixture-browser-session-key-ring'
+    printf 'BROWSER_AUTH_SERVICE_KEY=%s\n' "$(openssl rand -hex 32)"
+    printf '%s\n' 'IDENTITY_SMTP_HOST=mail.example.test' 'IDENTITY_SMTP_PORT=465' \
+      'IDENTITY_SMTP_FROM=sender@example.test' 'IDENTITY_SMTP_USER=local-test'
+    printf 'IDENTITY_SMTP_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf '%s\n' 'GHCR_TOKEN=fixture-token'
   } > "$request_file"
 }
@@ -250,6 +254,20 @@ assert_callback_rejected_without_echo 'https://chatgpt.com/connector_platform_oa
 multiline_callback=$(printf 'https://chatgpt.com/connector_platform_oauth_redirect\nFUTURE_FIELD=injected')
 assert_callback_rejected_without_echo "$multiline_callback"
 assert_partial_intervals_config_rejected
+
+# Stop at validation even if a new guard regresses. No valid deployment is attempted.
+for field in BROWSER_AUTH_SERVICE_KEY IDENTITY_SMTP_HOST IDENTITY_SMTP_PORT IDENTITY_SMTP_FROM IDENTITY_SMTP_USER IDENTITY_SMTP_PASSWORD; do
+  request_file=$(mktemp "${TMPDIR:-/tmp}/shape-of-you-access-request.XXXXXX")
+  write_identity_request 'https://chatgpt.com/connector_platform_oauth_redirect' "$request_file"
+  printf '%s\n' 'INTERVALS_ICU_CLIENT_ID=incomplete' >> "$request_file"
+  case "$field" in
+    BROWSER_AUTH_SERVICE_KEY) expected='Invalid or missing browser service credential.' ;;
+    *) expected='SMTP' ;;
+  esac
+  sed "/^$field=/d" "$request_file" | assert_fails_with "$expected" \
+    env SHAPE_OF_YOU_STAGING_LOCK_HELD=true sh "$CONTROLLER"
+  rm -f "$request_file"
+done
 
 sh -n "$BOOTSTRAP"
 sh -n "$CONTROLLER"

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,7 @@ function auth(
   deniedIdentityKids?: ReadonlySet<string>
 ): BrowserAuth {
   return new BrowserAuth({
+    sessions: fixtureStore([key]),
     origin,
     issuer: "https://identity.example.test",
     jwksUri: "https://identity.example.test/oauth/jwks",
@@ -49,18 +51,22 @@ async function transactionReturnTo(response: { headers: Record<string, unknown> 
   return String(payload.returnTo);
 }
 
-async function session(expires = "5m", signingKey = key): Promise<string> {
-  return new SignJWT({
-    personId: "00000000-0000-4000-8000-000000000001",
-    roles: ["owner"]
-  })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuer(origin)
-    .setAudience(origin)
-    .setSubject("identity-subject")
-    .setIssuedAt()
-    .setExpirationTime(expires)
-    .sign(new TextEncoder().encode(signingKey));
+const fixtures = new Map<string,string>();
+function fixtureStore(keys: string[]): BrowserAuthOptions["sessions"] {
+  return {
+    async create() {},
+    async close(handle) { return fixtures.delete(handle); },
+    async invalidate() {},
+    async read(handle,csrf) {
+      if (!keys.includes(fixtures.get(handle)??"") || csrf!==undefined && csrf!=="csrf-value") return null;
+      return {personId:"00000000-0000-4000-8000-000000000001",subject:"identity-subject",language:"en",roles:["owner"]};
+    }
+  };
+}
+async function session(expires="5m",signingKey=key) {
+  const id=randomBytes(32).toString("base64url");
+  if(expires!=="-1s") fixtures.set(id,signingKey);
+  return id;
 }
 
 function request(cookie: string, headers: Record<string, string> = {}) {
@@ -76,6 +82,7 @@ describe("API browser session boundary", () => {
     await expect(auth().requireRead(request(`__Host-shape_of_you_api_session=${await session()}`))).resolves.toEqual({
       personId: "00000000-0000-4000-8000-000000000001",
       subject: "identity-subject",
+      language: "en",
       roles: ["owner"]
     });
   });
@@ -94,6 +101,7 @@ describe("API browser session boundary", () => {
       resource,
       clientId: "shape-of-you-web-test",
       cookieKeys: [key, oldKey],
+      sessions: fixtureStore([key,oldKey]),
       resolveAuthorizedPersons: async () => [],
       requestRecoveryErasure: async () => {
         throw new Error("Unexpected Recovery erasure request");
@@ -176,6 +184,7 @@ describe("API browser session boundary", () => {
       headers: { cookie: `__Host-shape_of_you_api_session=${await session()}` }
     });
     expect(active.statusCode).toBe(204);
+    expect(active.headers["content-language"]).toBe("en");
     expect(active.body).toBe("");
     expect(active.headers["cache-control"]).toBe("no-store");
 
@@ -264,7 +273,7 @@ describe("API browser session boundary", () => {
   it("redirects an authorized callback to the signed path and query", async () => {
     const { privateKey, publicKey } = await generateKeyPair("ES256");
     const publicJwk = await exportJWK(publicKey);
-    const idToken = await new SignJWT({})
+    const idToken = await new SignJWT({sid:"browser-session-test"})
       .setProtectedHeader({ alg: "ES256", kid: "browser-return-test" })
       .setIssuer("https://identity.example.test")
       .setAudience("shape-of-you-web-test")
@@ -333,7 +342,7 @@ describe("API browser session boundary", () => {
     const allowedJwk = await exportJWK(allowed.publicKey);
     const compromisedJwk = await exportJWK(compromised.publicKey);
     const idToken = (kid: string | null, privateKey: typeof allowed.privateKey) =>
-      new SignJWT({})
+      new SignJWT({sid:"browser-session-test"})
         .setProtectedHeader({ alg: "ES256", ...(kid ? { kid } : {}) })
         .setIssuer("https://identity.example.test")
         .setAudience("shape-of-you-web-test")
@@ -387,7 +396,7 @@ describe("API browser session boundary", () => {
   it("redirects an authenticated but unbound subject without exposing OAuth material", async () => {
     const { privateKey, publicKey } = await generateKeyPair("ES256");
     const publicJwk = await exportJWK(publicKey);
-    const idToken = await new SignJWT({})
+    const idToken = await new SignJWT({sid:"browser-session-test"})
       .setProtectedHeader({ alg: "ES256", kid: "browser-test" })
       .setIssuer("https://identity.example.test")
       .setAudience("shape-of-you-web-test")

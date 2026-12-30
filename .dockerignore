@@ -1,7 +1,15 @@
 .git
 .4dt
+.dreamteam
+sources
+keys
+**/keys
+**/.env
+**/.env.*
+apps/web/design
 .agents
 .codex
+.codex-attachments
 .env
 .env.*
 !.env.example

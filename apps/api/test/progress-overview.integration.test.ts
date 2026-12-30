@@ -196,3 +196,50 @@ describe("ProgressOverview PostgreSQL read model", () => {
     expect(await training.hasCompleteConnectedActivityHistory(personId, "2026-09-29", "America/Los_Angeles")).toBe(false);
   });
 });
+
+// Opt-in to keep hardware-dependent performance samples out of regular CI.
+it.runIf(process.env.BENCHMARK_JOURNAL === "1")("measures synthetic journal history", async () => {
+  const server = getFastifyInstance(app);
+  const date = (day: number) => new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10);
+  const mealsPerDay = 6; // 2,190 rows exercise the repository's second batch.
+  for (let day = 1; day <= 365; day++) {
+    for (let index = 0; index < mealsPerDay; index++) {
+      const occurredAt = `${date(day)}T${10 + index}:00:00.000Z`;
+      const response = await server.inject({
+        method: "POST", url: "/v1/nutrition/meals", payload: {
+          occurredAt, timezone: "UTC", kind: "snack", description: "Synthetic meal",
+          note: null, photoMediaId: null, confidence: 1, dedupeKey: `benchmark:meal:${day}:${index}`,
+          sourceReference: { channel: "manual", externalSystem: null, externalRecordId: null, occurredAt },
+          items: [{
+            foodVersionId: null, label: "Synthetic food", amountKind: "estimated",
+            quantity: 100, unit: "g", amountDescription: "Estimated serving",
+            estimateMethod: "photo", amountConfidence: 0.8,
+            nutrients: { caloriesKcal: 300, proteinG: 20, fatG: 12, carbsG: 28 }
+          }]
+        }
+      });
+      expect(response.statusCode, response.body).toBe(201);
+    }
+  }
+  for (const days of [7, 30, 365]) {
+    const url = `/v1/progress-overview?from=${date(366 - days)}&to=2025-12-31&timezone=UTC`;
+    const read = async () => {
+      const start = performance.now();
+      const result = await server.inject({ method: "GET", url });
+      const elapsed = performance.now() - start;
+      expect(result.statusCode).toBe(200);
+      const body = result.json();
+      expect(body.days).toHaveLength(days);
+      const series = body.metrics.find((metric: { key: string }) => metric.key === "calories_kcal");
+      expect(series.points).toHaveLength(days);
+      expect(series.points.every((point: { value: number }) => point.value === mealsPerDay * 300)).toBe(true);
+      return elapsed;
+    };
+    await read();
+    const times: number[] = [];
+    for (let run = 0; run < 30; run++) times.push(await read());
+    times.sort((a, b) => a - b);
+    const percentile = (p: number) => times[Math.ceil(times.length * p) - 1]!.toFixed(1);
+    console.info(`Journal ${days} days, ${times.length} reads: p50=${percentile(0.5)} ms, p95=${percentile(0.95)} ms`);
+  }
+}, 180_000);

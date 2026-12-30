@@ -108,6 +108,7 @@ function proxyRequest(request, response, port, path) {
     }
   }, (upstreamResponse) => {
     response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
+    response.once("close",()=>upstreamResponse.destroy());
     upstreamResponse.pipe(response);
   });
   upstream.on("error", () => {
@@ -247,6 +248,8 @@ async function main() {
     privateKeyEncoding: { format: "der", type: "pkcs8" },
     publicKeyEncoding: { format: "der", type: "spki" }
   }).privateKey.toString("base64url");
+  const serviceKey = randomBytes(32).toString("base64url");
+  const mailSocket=join(temporaryDirectory,"m");
   const identityEnvironment = {
     ...process.env,
     NODE_ENV: "test",
@@ -254,9 +257,21 @@ async function main() {
     PORT: String(identityPort),
     DATABASE_URL: identityDatabaseUrl,
     DATABASE_POOL_MAX: "4",
+    NODE_EXTRA_CA_CERTS: certificatePath,
     IDENTITY_PUBLIC_ORIGIN: identityOrigin,
+    BROWSER_AUTH_E2E_MAIL_SOCKET: mailSocket,
+    BROWSER_AUTH_E2E_CERT: certificatePath,
+    BROWSER_AUTH_E2E_KEY: keyPath,
+    IDENTITY_SMTP_HOST: "127.0.0.1",
+    IDENTITY_SMTP_PORT: String(await freePort()),
+    IDENTITY_SMTP_FROM: "sender@example.test",
+    IDENTITY_SMTP_USER: randomBytes(16).toString("hex"),
+    IDENTITY_SMTP_PASSWORD: randomBytes(32).toString("base64url"),
+    IDENTITY_TOTP_ACTIVE_KEY_ID:"test",
+    IDENTITY_TOTP_ENCRYPTION_KEYS:JSON.stringify({test:randomBytes(32).toString("base64url")}),
     WEBAUTHN_RP_ID: "localhost",
     WEBAUTHN_RP_NAME: "Shape of You E2E",
+    BROWSER_AUTH_SERVICE_KEY: serviceKey,
     IDENTITY_OAUTH_ACTIVE_SIGNING_KEY_ID: "browser-e2e-v1",
     IDENTITY_OAUTH_SIGNING_KEYS: JSON.stringify({ "browser-e2e-v1": privateKey }),
     IDENTITY_OAUTH_COOKIE_KEYS: JSON.stringify([randomBytes(32).toString("base64url")]),
@@ -274,6 +289,7 @@ async function main() {
     IDENTITY_OAUTH_ISSUER: identityOrigin,
     IDENTITY_OAUTH_JWKS_URI: `${identityOrigin}/oauth/jwks`,
     IDENTITY_OAUTH_RESOURCE: resource,
+    BROWSER_AUTH_SERVICE_KEY: serviceKey,
     API_BROWSER_ORIGIN: appOrigin,
     API_BROWSER_OAUTH_CLIENT_ID: "shape-of-you-browser-e2e",
     API_BROWSER_SESSION_KEYS: randomBytes(32).toString("base64url"),
@@ -303,12 +319,12 @@ async function main() {
   ], { env: identityEnvironment });
 
   await run("pnpm", ["--filter", "@shape-of-you/web", "exec", "nuxt", "generate"], {
-    env: { ...process.env, NUXT_PUBLIC_IDENTITY_ORIGIN: identityOrigin }
+    env: { ...process.env, NUXT_PUBLIC_IDENTITY_ORIGIN: identityOrigin, NUXT_PUBLIC_JOURNAL_ORIGIN: appOrigin }
   });
   const publicDirectory = resolve(repositoryRoot, "apps/web/.output/public");
   const certificate = await readFile(certificatePath);
   const key = await readFile(keyPath);
-  start("node", ["apps/identity/dist/server.js"], identityEnvironment);
+  start("node", ["apps/identity/test/support/start-with-test-mail.mjs"], identityEnvironment);
   start("node", ["apps/api/dist/server.js"], apiEnvironment);
   await waitFor(`http://127.0.0.1:${identityPort}/ready`);
   await waitFor(`http://127.0.0.1:${apiPort}/ready`);
@@ -333,6 +349,7 @@ async function main() {
     env: {
       ...process.env,
       BROWSER_AUTH_E2E_BASE_URL: appOrigin,
+      BROWSER_AUTH_E2E_MAIL_SOCKET: mailSocket,
       BROWSER_AUTH_E2E_AUTHORITY_FILE: authorityPath
     }
   });

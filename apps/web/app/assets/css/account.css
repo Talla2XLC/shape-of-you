@@ -1,0 +1,38 @@
+.auth-wrap { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:6%; }
+.auth-wrap::after { content:''; background:url('../illustrations/run.webp') center 28%/cover; border-radius:36px; height:clamp(460px,74vh,670px); }
+.auth-card h1 { margin-top:18px; }
+.auth-card .lede { font-size:18px; margin:18px 0 28px; }
+.auth-card .button { min-height:56px; padding:0 26px; }
+.auth-card h1:not(.auth-title) { font-size:clamp(54px,6.1vw,86px); }
+.auth-card em { color:var(--accent); }
+.disclosure-trigger { display:flex; margin-top:10px; }
+.step-list { margin:18px 0; padding-left:20px; }
+.field { display:grid; gap:8px; margin-block:12px; }
+.field input, .field select, .language-form select { background:var(--panel); color:var(--ink); width:100%; min-width:0; padding:12px; border:1px solid var(--muted); border-radius:13px; }
+.button-row, .connection-actions, .language-form { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:16px; }
+.security-heading, .connections-heading { margin-bottom:24px; }
+.security-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr)); }
+.language-form { grid-column:1/-1; margin:0; }
+.language-form select { max-width:212px; }
+.status-notice, .notice-error, .privacy-warning { margin-block:14px; background:var(--secondary); padding:14px; border-radius:16px; }
+.status-error, .notice-error, .privacy-warning { color:var(--danger); background:var(--warning); }
+.status-success, .badge { background:var(--mint); }
+.badge { padding:6px 10px; border-radius:20px; }
+.item-list { padding:0; list-style:none; }
+.security-item, .historical-import, .connection-danger-zone { margin-top:18px; padding-top:18px; border-top:1px solid var(--line); }
+.privacy-confirmation { display:flex; gap:10px; margin:16px 0; }
+.privacy-confirmation input { width:20px; height:20px; flex:none; }
+.item-title-row { flex-wrap:wrap; }
+.garmin-connection { max-width:850px; }
+.garmin-connection-heading { background:#40213b; color:white; padding:var(--pad); border-radius:18px; }
+.garmin-connection-heading .item-meta { color:#eedfea; margin-bottom:0; }
+.garmin-sync-details { margin:18px 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); gap:10px; }
+.garmin-sync-details div { background:var(--secondary); padding:14px; border-radius:16px; }
+.garmin-sync-details dt { font-size:14px; color:var(--muted); }
+.garmin-sync-details dd { margin-top:6px; font-weight:600; }
+@media(max-width:700px) {
+  .auth-wrap { grid-template-columns:minmax(0,1fr); gap:22px; }
+  .auth-wrap::after { grid-row:1; height:clamp(150px,30vh,310px); border-radius:22px; }
+  .auth-card h1:not(.auth-title) { font-size:47px; margin-top:10px; }
+  .auth-card .lede { margin:14px 0; font-size:16px; }
+}

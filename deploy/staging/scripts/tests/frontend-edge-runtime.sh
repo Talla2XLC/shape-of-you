@@ -52,7 +52,7 @@ start_identity() {
   docker run --detach --name "$IDENTITY_CONTAINER" --network "$NETWORK" \
     --network-alias identity --env "RESPONSE_GENERATION=$generation" \
     node:24-alpine node -e \
-    'require("node:http").createServer((request,response)=>{if(request.url.startsWith("/oauth/interaction/")){response.setHeader("Referrer-Policy","same-origin")}else if(request.url==="/oauth/provider-policy"){response.setHeader("Referrer-Policy","no-referrer")}response.setHeader("content-type","application/json");response.end(JSON.stringify({owner:"identity",generation:process.env.RESPONSE_GENERATION,path:request.url}))}).listen(3000,"0.0.0.0")' \
+    'require("node:http").createServer((request,response)=>{if(request.url.startsWith("/oauth/interaction/")){response.setHeader("Referrer-Policy","same-origin")}else if(request.url==="/oauth/provider-policy"){response.setHeader("Referrer-Policy","no-referrer")}response.setHeader("content-type","application/json");response.end(JSON.stringify({owner:"identity",client:request.headers["x-real-ip"],generation:process.env.RESPONSE_GENERATION,path:request.url}))}).listen(3000,"0.0.0.0")' \
     >/dev/null
 }
 
@@ -79,6 +79,7 @@ docker run --detach --name "$EDGE_CONTAINER" --network "$NETWORK" \
 
 EDGE_PORT=$(docker port "$EDGE_CONTAINER" 8443/tcp | sed -n 's/.*://p')
 if [ -z "$EDGE_PORT" ]; then
+  docker logs "$EDGE_CONTAINER" >&2
   printf '%s\n' 'The edge HTTPS port was not published.' >&2
   exit 1
 fi
@@ -232,6 +233,9 @@ curl --silent --show-error --fail --insecure \
 grep -i '^content-security-policy:' "$WORK_ROOT/html.headers" >/dev/null
 grep -i '^cache-control: no-store' "$WORK_ROOT/html.headers" >/dev/null
 grep -i '^referrer-policy: no-referrer' "$WORK_ROOT/html.headers" >/dev/null
+
+# Exercise the real TLS proxy, with synthetic upstream responses only.
+node "$REPOSITORY_ROOT/deploy/staging/scripts/tests/identity-edge-load.mjs" "$EDGE_PORT" "$CERT_ROOT/fullchain.pem"
 
 docker stop "$IDENTITY_CONTAINER" >/dev/null
 UPSTREAM_STATUS=$(curl --silent --show-error --insecure \

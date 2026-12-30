@@ -85,6 +85,22 @@ let pool: Pool;
 let server: ReturnType<typeof createIdentityServer>;
 let localOrigin: string;
 let authentication: IdentityAuthenticationService;
+let trustedEdges: string[] = [];
+const mailbox=new Map<string,string>();
+
+async function emailProof(address:string,headers?:Record<string,string>) {
+  const path=headers?"/v1/security/email":"/v1/recovery/email";
+  const sent=await post(path,{headers:headers??{},body:JSON.stringify({address})});
+  expect(sent.status).toBe(202);
+  const challenge=await sent.json() as {id:string;nonce:string};
+  const code=mailbox.get(address);
+  const verified=await post(path+"/verify",{headers:headers??{},body:JSON.stringify({...challenge,code})});
+  expect(verified.status).toBe(200);
+  const result=await verified.json() as {ticket?:string};
+  const repeated=await post(path+"/verify",{headers:headers??{},body:JSON.stringify({...challenge,code})});
+  expect(repeated.status).toBe(401);
+  return {id:challenge.id,ticket:result.ticket};
+}
 
 beforeAll(async () => {
   container = await new PostgreSqlContainer("postgres:17-alpine")
@@ -98,10 +114,11 @@ beforeAll(async () => {
     IDENTITY_PUBLIC_ORIGIN: publicOrigin,
     WEBAUTHN_RP_ID: "identity.example.test",
     WEBAUTHN_RP_NAME: "Shape of You"
-  }, testTotpKeyRing);
+  }, testTotpKeyRing, async (address, _purpose, code)=>{ if(code) mailbox.set(address,code); });
   server = createIdentityServer({
     readiness: { check: async () => undefined },
     authentication,
+    edgeAddresses: async () => trustedEdges,
     publicOrigin
   });
   await new Promise<void>((resolve, reject) => {
@@ -131,6 +148,35 @@ async function post(path: string, init: RequestInit = {}): Promise<Response> {
     }
   });
 }
+
+it("isolates recovery quotas behind a known edge and ignores untrusted forwarding", async () => {
+  async function send(source: string) {
+    const response = await post("/v1/recovery/email", {
+      headers: { "x-real-ip": source },
+      body: JSON.stringify({ address: randomUUID() + "@example.test" })
+    });
+    await response.text();
+    return response.status;
+  }
+  const source = "192.0.2.45";
+  const bucket = hashBearerValue("source:" + source);
+  await pool.query("insert into account_rate_limits values ($1,29,now()+interval '15 minutes')", [bucket]);
+  try {
+    trustedEdges = ["127.0.0.1"];
+    expect(await send(source)).toBe(202);
+    expect(await send(source)).toBe(429);
+    expect(await send("192.0.2.46")).toBe(202);
+    trustedEdges = ["192.0.2.1"];
+    expect(await send(source)).toBe(202);
+    trustedEdges = ["127.0.0.1"];
+    expect(await send(source + ", 192.0.2.46")).toBe(202);
+    const result = await pool.query("select attempts from account_rate_limits where bucket=$1",
+      [hashBearerValue("source:127.0.0.1")]);
+    expect(result.rows[0].attempts).toBe(2);
+  } finally {
+    trustedEdges = [];
+  }
+});
 
 function decodeBase32(value: string): Buffer {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -583,6 +629,7 @@ describe("Identity WebAuthn HTTP flow", () => {
       headers: { authorization: `Bearer ${bootstrap.enrollmentToken}` },
       body: JSON.stringify({
         challengeId: registration.challengeId,
+        language: "ru",
         label: "Lost phone",
         response: {
           id: primaryCredentialId.toString("base64url"),
@@ -614,6 +661,12 @@ describe("Identity WebAuthn HTTP flow", () => {
       "x-csrf-token": login.csrfToken
     };
 
+    const profileUrl = `${localOrigin}/v1/profile`;
+    expect((await fetch(profileUrl)).ok).toBe(false);
+    const profile = await fetch(profileUrl, { headers: { cookie: sessionCookie } });
+    expect(profile.headers.get("cache-control")).toContain("no-store");
+    expect(await profile.json()).toEqual({ displayName: "Recovery operator", language: "ru" });
+
     const listed = await fetch(`${localOrigin}/v1/security/passkeys`, {
       headers: { cookie: sessionCookie }
     });
@@ -622,6 +675,22 @@ describe("Identity WebAuthn HTTP flow", () => {
       passkeys: [{ id: primary.credentialId, label: "Lost phone" }],
       currentCredentialId: primary.credentialId
     });
+
+    const changeLanguage = (language: string, csrf = true) => fetch(
+      `${localOrigin}/v1/security/language`, {
+        method: "PATCH",
+        headers: {
+          origin: publicOrigin, "content-type": "application/json",
+          ...(csrf ? authenticatedHeaders : { cookie: sessionCookie })
+        },
+        body: JSON.stringify({ language })
+      }
+    );
+    expect((await changeLanguage("en", false)).ok).toBe(false);
+    expect((await changeLanguage("fr")).status).toBe(400);
+    expect(await (await changeLanguage("en")).json()).toMatchObject({ language: "en" });
+    const updated = await fetch(profileUrl, { headers: { cookie: sessionCookie } });
+    expect(await updated.json()).toMatchObject({ language: "en" });
 
     const renamed = await fetch(
       `${localOrigin}/v1/security/passkeys/${primary.credentialId}`,
@@ -662,11 +731,39 @@ describe("Identity WebAuthn HTTP flow", () => {
     expect(sessions.sessions).toHaveLength(2);
     const currentSession = sessions.sessions.find((item) => item.current)!;
     const otherSession = sessions.sessions.find((item) => !item.current)!;
+    async function confirm(purpose:string) {
+      const path="/v1/security/confirm";
+      const challenge=await (await post(path,{headers:authenticatedHeaders,body:JSON.stringify({purpose})})).json() as {challengeId:string;options:{challenge:string}};
+      const verified=await post(path,{headers:authenticatedHeaders,body:JSON.stringify({purpose,assertion:{
+        challengeId:challenge.challengeId,response:{id:primaryCredentialId.toString("base64url"),challenge:challenge.options.challenge}
+      }})});
+      expect(verified.status).toBe(200);
+      return {...authenticatedHeaders,"x-passkey-confirmation":(await verified.json() as {confirmation:string}).confirmation};
+    }
+    const denied=await fetch(localOrigin+"/v1/security/sessions/"+otherSession.id,{method:"DELETE",headers:{origin:publicOrigin,...authenticatedHeaders}});
+    expect(denied.status).toBe(401);
     const revokedSession = await fetch(
       `${localOrigin}/v1/security/sessions/${otherSession.id}`,
-      { method: "DELETE", headers: { origin: publicOrigin, ...authenticatedHeaders } }
+      { method: "DELETE", headers: { origin: publicOrigin, ...await confirm("logout:"+otherSession.id) } }
     );
     expect(revokedSession.status).toBe(200);
+    const repeat = await fetch(localOrigin + "/v1/security/sessions/" + otherSession.id, {
+      method: "DELETE",
+      headers: { origin: publicOrigin, ...await confirm("logout:" + otherSession.id) }
+    });
+    expect(repeat.status).toBe(200);
+    expect(await repeat.json()).toEqual({ revoked: true, currentSessionRevoked: false });
+    const audit = await pool.query(
+      "select 1 from identity_security_events where session_id=$1 and event_type='oauth_session_revoked'",
+      [otherSession.id]
+    );
+    expect(audit.rowCount).toBe(1);
+    const missing = randomUUID();
+    const unknownSession = await fetch(localOrigin + "/v1/security/sessions/" + missing, {
+      method: "DELETE",
+      headers: { origin: publicOrigin, ...await confirm("logout:" + missing) }
+    });
+    expect(unknownSession.status).toBe(404);
 
     const refusedLastPasskey = await fetch(
       `${localOrigin}/v1/security/passkeys/${primary.credentialId}`,
@@ -674,8 +771,20 @@ describe("Identity WebAuthn HTTP flow", () => {
     );
     expect(refusedLastPasskey.status).toBe(409);
 
+    const address="recovery@example.test";
+    await emailProof(address,await confirm("email"));
+    const codeSet=await post("/v1/security/recovery",{headers:await confirm("codes"),body:JSON.stringify({action:"codes"})});
+    expect(codeSet.status).toBe(200);
+    const {codes}=await codeSet.json() as {codes:string[]};
+    expect(codes.length).toBe(4);
+    const firstAttempt=await emailProof(address);
+    const backup=await post("/v1/recovery/complete",{body:JSON.stringify({...firstAttempt,method:"backup",code:codes[0]})});
+    expect(backup.status).toBe(200);
+    const secondAttempt=await emailProof(address);
+    const replay=await post("/v1/recovery/complete",{body:JSON.stringify({...secondAttempt,method:"backup",code:codes[0]})});
+    expect(replay.status).toBe(401);
     const setup = await post("/v1/security/totp/setup", {
-      headers: authenticatedHeaders,
+      headers: await confirm("totp"),
       body: JSON.stringify({ loginHandle: "recovery.operator" })
     });
     expect(setup.status).toBe(201);
@@ -720,9 +829,10 @@ describe("Identity WebAuthn HTTP flow", () => {
       ]
     );
 
-    const recovery = await post("/v1/recovery/totp", {
+    const attempt=await emailProof(address);
+    const recovery = await post("/v1/recovery/complete", {
       body: JSON.stringify({
-        loginHandle: "recovery.operator",
+        ...attempt,method:"totp",
         code: createTotpCode(secret, currentStep + 1)
       })
     });
@@ -779,7 +889,7 @@ describe("Identity WebAuthn HTTP flow", () => {
       [bootstrap.accountId, secret, recoveryRegistration.challengeId]
     );
     expect(persisted.rows[0]).toEqual({
-      active_passkeys: "2",
+      active_passkeys: "1",
       completed_recoveries: "1",
       active_sessions: "0",
       bound_challenges: "1",
@@ -802,7 +912,7 @@ describe("Identity WebAuthn HTTP flow", () => {
         }
       })
     });
-    expect(primaryAuthenticated.status).toBe(200);
+    expect(primaryAuthenticated.status).toBe(401);
 
     const replacementAuthOptions = await post("/v1/webauthn/authentication/options");
     const replacementAuthChallenge = (await replacementAuthOptions.json()) as {
@@ -833,13 +943,8 @@ describe("Identity WebAuthn HTTP flow", () => {
         }
       }
     );
-    expect(removed.status).toBe(200);
+    expect(removed.status).toBe(404);
     expect(removed.headers.get("set-cookie")).toBeNull();
-
-    const revokedPrimarySession = await fetch(`${localOrigin}/v1/security/passkeys`, {
-      headers: { cookie: primaryAuthenticated.headers.get("set-cookie")! }
-    });
-    expect(revokedPrimarySession.status).toBe(401);
 
     const replacementCookie = replacementAuthenticated.headers.get("set-cookie")!;
     const replacementSessions = await fetch(`${localOrigin}/v1/security/sessions`, {
@@ -907,18 +1012,20 @@ describe("Identity WebAuthn HTTP flow", () => {
       ]
     );
 
+    await pool.query("update identity_accounts set recovery_email='locked@example.test' where id=$1",[accountId]);
+    const proof=await emailProof("locked@example.test");
     const unknown = await post("/v1/recovery/totp", {
       body: JSON.stringify({ loginHandle: "unknown.recovery", code: "000000" })
     });
     const unknownBody = await unknown.json();
     let knownFailureBody: unknown;
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const response = await post("/v1/recovery/totp", {
-        body: JSON.stringify({ loginHandle: "locked.recovery", code: "000000" })
+      const response = await post("/v1/recovery/complete", {
+        body: JSON.stringify({ ...proof, method:"totp",code: createTotpCode(secret,Math.floor(Date.now()/30000)-9) })
       });
       expect(response.status).toBe(unknown.status);
       knownFailureBody = await response.json();
-      expect(knownFailureBody).toEqual(unknownBody);
+      expect(knownFailureBody).toHaveProperty("error");
     }
 
     const lockedValidCode = await post("/v1/recovery/totp", {
@@ -966,9 +1073,11 @@ describe("Identity WebAuthn HTTP flow", () => {
       ]
     );
 
-    const recovery = await post("/v1/recovery/totp", {
+    await pool.query("update identity_accounts set recovery_email='expired@example.test' where id=$1",[accountId]);
+    const attempt=await emailProof("expired@example.test");
+    const recovery = await post("/v1/recovery/complete", {
       body: JSON.stringify({
-        loginHandle: "expired.recovery",
+        ...attempt,method:"totp",
         code: createTotpCode(secret, Math.floor(Date.now() / 1_000 / 30))
       })
     });

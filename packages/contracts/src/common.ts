@@ -38,3 +38,15 @@ export const ReadinessResponseSchema = {
 } as const;
 
 export type ReadinessResponse = FromSchema<typeof ReadinessResponseSchema>;
+
+/** Credential-free SSE hints. Clients must revalidate before replacing protected state. */
+export const JournalHintSchema = {
+  type: "string",
+  enum: ["refresh", "ended", "unavailable"]
+} as const;
+
+/** Back-channel logout body, verified against the Identity issuer before use. */
+export const BrowserLogoutSchema = {
+  type: "object", additionalProperties: false, required: ["logout_token"],
+  properties: { logout_token: { type: "string", minLength: 1, maxLength: 8192 } }
+} as const;

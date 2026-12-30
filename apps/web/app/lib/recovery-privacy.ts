@@ -1,6 +1,4 @@
-import { readCookie } from "./browser-security";
-
-const apiCsrfCookieName = "__Host-shape_of_you_api_csrf";
+import { journalRequest } from "./session-scope";
 
 /** Browser projection of one Person-owned Recovery connection. */
 export interface RecoveryConnectionSummary {
@@ -44,20 +42,7 @@ export class RecoveryPrivacyApiError extends Error {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const csrf = init.method && init.method !== "GET"
-    ? readCookie(document.cookie, apiCsrfCookieName)
-    : null;
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: {
-      accept: "application/json",
-      ...(init.body ? { "content-type": "application/json" } : {}),
-      ...(csrf ? { "x-csrf-token": csrf } : {}),
-      ...init.headers
-    }
-  });
+  const response = await journalRequest(path, init);
   if (!response.ok) throw new RecoveryPrivacyApiError(response.status);
   return await response.json() as T;
 }

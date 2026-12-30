@@ -1,8 +1,31 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { loadIdentityConfig } from "../src/config.js";
 
 describe("loadIdentityConfig", () => {
+  it("rejects partial SMTP settings, invalid addresses and a missing production service key", () => {
+    const base = {
+      NODE_ENV: "production", DATABASE_URL: "postgresql://localhost/fixture",
+      IDENTITY_PUBLIC_ORIGIN: "https://identity.example.test", WEBAUTHN_RP_ID: "identity.example.test",
+      IDENTITY_TOTP_ACTIVE_KEY_ID: "v1", IDENTITY_TOTP_ENCRYPTION_KEYS: "configured",
+      IDENTITY_OAUTH_ACTIVE_SIGNING_KEY_ID: "v1", IDENTITY_OAUTH_SIGNING_KEYS: "configured",
+      IDENTITY_OAUTH_COOKIE_KEYS: "configured", IDENTITY_OAUTH_RESOURCE: "https://app.example.test/api/mcp"
+    };
+    expect(() => loadIdentityConfig(base)).toThrow("BROWSER_AUTH_SERVICE_KEY");
+    const complete = {
+      ...base, BROWSER_AUTH_SERVICE_KEY: randomBytes(32).toString("base64url"),
+      IDENTITY_SMTP_HOST: "mail.example.test", IDENTITY_SMTP_PORT: "465",
+      IDENTITY_SMTP_FROM: "sender@example.test", IDENTITY_SMTP_USER: "local",
+      IDENTITY_SMTP_PASSWORD: randomBytes(32).toString("hex")
+    };
+    expect(() => loadIdentityConfig(complete)).not.toThrow();
+    for (const name of Object.keys(complete).filter(name => name.startsWith("IDENTITY_SMTP_"))) {
+      expect(() => loadIdentityConfig({ ...complete, [name]: undefined })).toThrow("Incomplete recovery mail");
+    }
+    expect(() => loadIdentityConfig({ ...complete, IDENTITY_SMTP_FROM: "a@example.test\nb@example.test" })).toThrow();
+  });
+
   it("applies safe local defaults", () => {
     expect(
       loadIdentityConfig({

@@ -26,6 +26,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { runIdentityMigrations } from "../src/database/migrate.js";
+import { createOpaqueToken, hashBearerValue } from "../src/authentication/crypto.js";
 import { createIdentityServer } from "../src/app.js";
 import {
   IdentityAuthenticationService,
@@ -273,6 +274,79 @@ describe("Identity migration chain", () => {
     }
   });
 
+  it("preserves an existing passkey account but retires unfinished single-factor recovery", async () => {
+    const journal = JSON.parse(await readFile(new URL("meta/_journal.json", migrationsFolder), "utf8")) as MigrationJournal;
+    const boundary = journal.entries.findIndex(entry => entry.tag === "20261228072329_account_language");
+    expect(boundary).toBeGreaterThan(0);
+    const folder = await mkdtemp(join(tmpdir(), "shape-of-you-identity-upgrade-"));
+    const db = "upgrade_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: container.getConnectionUri() });
+    const url = new URL(container.getConnectionUri());
+    url.pathname = "/" + db;
+    const account = randomUUID();
+    const credential = randomUUID();
+    const factor = randomUUID();
+    const login = createOpaqueToken();
+    const csrf = createOpaqueToken();
+    const recovery = createOpaqueToken();
+    try {
+      const entries = journal.entries.slice(0, boundary);
+      await mkdir(join(folder, "meta"));
+      await writeFile(join(folder, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
+      for (const entry of entries) {
+        const filename = entry.tag + ".sql";
+        await writeFile(join(folder, filename), await readFile(new URL(filename, migrationsFolder)));
+      }
+      await admin.query(`create database "${db}"`);
+      const legacy = createIdentityDatabase(url.href, 1);
+      try {
+        await migrate(legacy.db, { migrationsFolder: folder });
+        await legacy.pool.query(
+          "insert into identity_accounts(id, subject, webauthn_user_handle, display_name) values ($1,$2,$3,'Existing')",
+          [account, randomUUID(), randomBytes(32)]
+        );
+        await legacy.pool.query(`insert into webauthn_credentials
+          (id, account_id, credential_id, public_key, device_type) values ($1,$2,$3,$4,'multi_device')`,
+          [credential, account, randomBytes(32), randomBytes(64)]);
+        await legacy.pool.query(`insert into oauth_sessions
+          (id,account_id,webauthn_credential_id,credential_hash,csrf_token_hash,provider_uid,
+           authenticated_at,acr,amr,last_activity_at,expires_at)
+          values ($1,$2,$3,$4,$5,$6,now(),'urn:soy:passkey',ARRAY['passkey'],now(),now()+interval '30 days')`,
+          [randomUUID(), account, credential, hashBearerValue(login), hashBearerValue(csrf), randomUUID()]);
+        await legacy.pool.query(`insert into totp_credentials
+          (id,account_id,secret_ciphertext,secret_nonce,secret_tag,key_id,verified_at)
+          values ($1,$2,$3,$4,$5,'test',now())`, [factor,account,randomBytes(20),randomBytes(12),randomBytes(16)]);
+        await legacy.pool.query(`insert into totp_recovery_sessions
+          (id,account_id,totp_credential_id,token_hash,created_at,expires_at)
+          values ($1,$2,$3,$4,now(),now()+interval '10 minutes')`, [randomUUID(),account,factor,hashBearerValue(recovery)]);
+      } finally {
+        await legacy.pool.end();
+      }
+      await runIdentityMigrations(url.href);
+      const pool = new Pool({ connectionString: url.href });
+      try {
+        const service = new IdentityAuthenticationService(pool, new RuntimeFakeWebAuthnAdapter(), {
+          IDENTITY_PUBLIC_ORIGIN: "https://identity.example.test",
+          WEBAUTHN_RP_ID: "identity.example.test", WEBAUTHN_RP_NAME: "Shape of You"
+        });
+        const authority = { cookie: identitySessionCookieName + "=" + login, csrfToken: csrf };
+        expect(await service.currentProfile(authority)).toEqual({ displayName: "Existing", language: "en" });
+        expect((await service.listPasskeys(authority)).currentCredentialId).toBe(credential);
+        expect(await service.recoveryState(authority)).toMatchObject({ totp: true, address: null, remaining: 0 });
+        await expect(service.createRegistrationOptions({ authorization: "Bearer " + recovery }))
+          .rejects.toMatchObject({ code: "authentication_required" });
+        await service.setLanguage(authority, "ru");
+        expect((await service.currentProfile(authority)).language).toBe("ru");
+      } finally {
+        await pool.end();
+      }
+    } finally {
+      await admin.query(`drop database if exists "${db}"`);
+      await admin.end();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
   it("upgrades existing sessions and backfills their CSRF state", async () => {
     const journal = JSON.parse(
       await readFile(new URL("meta/_journal.json", migrationsFolder), "utf8")
@@ -338,6 +412,10 @@ describe("Identity migration chain", () => {
 
       const upgradedPool = new Pool({ connectionString: upgradeUrl.toString() });
       try {
+        const accounts = await upgradedPool.query("select language from identity_accounts");
+        expect(accounts.rows).toEqual([{ language: "en" }]);
+        await expect(upgradedPool.query("update identity_accounts set language = 'fr'"))
+          .rejects.toMatchObject({ code: "23514" });
         const result = await upgradedPool.query<{
           authenticated_at: Date;
           csrf_token_hash: Buffer;
@@ -379,7 +457,7 @@ describe("Identity migration chain", () => {
     );
     expect(providerStateMigrationIndex).toBeGreaterThan(0);
     expect(idTokenHintMigrationIndex).toBe(providerStateMigrationIndex + 1);
-    expect(idTokenHintMigrationIndex).toBe(journal.entries.length - 1);
+    expect(journal.entries[idTokenHintMigrationIndex + 1]?.tag).toBe("20261228072329_account_language");
     const priorEntries = journal.entries.slice(0, providerStateMigrationIndex);
     const sources = new Map(
       (await migrationSources()).map((source) => [source.tag, source.contents])
@@ -468,6 +546,9 @@ describe("Identity migration chain", () => {
           order by table_name`
       );
       expect(tables.rows.map((row) => row.table_name)).toEqual([
+        "account_checks",
+        "account_logout_events",
+        "account_rate_limits",
         "identity_accounts",
         "identity_security_events",
         "initial_passkey_enrollments",
@@ -2314,6 +2395,12 @@ describe("Identity migration chain", () => {
         scope: "person:read",
         sub: accountId
       });
+      const binding = await pool.query(
+        "select id from oauth_grants where account_id=$1 and client_id='chatgpt-runtime' and revoked_at is null",
+        [accountId]
+      );
+      expect(binding.rowCount).toBe(1);
+      expect(accessPayload.soy_grant === binding.rows[0].id).toBe(true);
       const persistedGrantScopes = await pool.query<{
         kind: "oidc" | "resource";
         resource: string | null;
@@ -2649,6 +2736,8 @@ describe("Identity migration chain", () => {
         client_id: "chatgpt-runtime",
         sub: accountId
       });
+      expect(typeof repeatedAccessPayload.soy_grant).toBe("string");
+      expect(refreshedAccessPayload.soy_grant === repeatedAccessPayload.soy_grant).toBe(true);
       expect(String(refreshedAccessPayload.scope).split(" ").sort()).toEqual([...connectorResourceScopes].sort());
       expect(refreshedAccessPayload.iat).toEqual(expect.any(Number));
       expect(refreshedAccessPayload.exp).toEqual(expect.any(Number));

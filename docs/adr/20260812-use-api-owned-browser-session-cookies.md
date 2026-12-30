@@ -32,6 +32,8 @@ retain bearer or refresh tokens in JavaScript or browser storage.
 
 ## Decision
 
+С 28 декабря 2026 года формат локального сеанса и проверку отзыва определяет [решение о привязке к Identity](20261228-authoritative-browser-session-revocation.md).
+
 Add a release-managed public OAuth client for the Web client. Browser sign-in
 starts at an API same-origin endpoint, which generates PKCE state and verifier
 material in a short-lived, signed, host-only transaction cookie and redirects

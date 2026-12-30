@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { loadConfig, parseIdentityOAuthDeniedKids } from "@shape-of-you/config";
@@ -8,6 +9,19 @@ const baseEnvironment: NodeJS.ProcessEnv = {
   PERSON_CONTEXT_MODE: "synthetic",
   SYNTHETIC_PERSON_ID: "00000000-0000-4000-8000-000000000001"
 };
+
+it("rejects an authenticated API without a dedicated Identity credential", () => {
+  const env = {
+    NODE_ENV: "production", DATABASE_URL: baseEnvironment.DATABASE_URL,
+    PERSON_CONTEXT_MODE: "authenticated", IDENTITY_OAUTH_ISSUER: "https://identity.example.test",
+    IDENTITY_OAUTH_JWKS_URI: "https://identity.example.test/oauth/jwks",
+    IDENTITY_OAUTH_RESOURCE: "https://app.example.test/api/mcp", API_BROWSER_ORIGIN: "https://app.example.test",
+    API_BROWSER_OAUTH_CLIENT_ID: "web", API_BROWSER_SESSION_KEYS: randomBytes(32).toString("base64url")
+  };
+  expect(() => loadConfig(env)).toThrow("BROWSER_AUTH_SERVICE_KEY");
+  expect(() => loadConfig({ ...env, BROWSER_AUTH_SERVICE_KEY: env.API_BROWSER_SESSION_KEYS })).toThrow("BROWSER_AUTH_SERVICE_KEY");
+  expect(() => loadConfig({ ...env, BROWSER_AUTH_SERVICE_KEY: randomBytes(32).toString("base64url") })).not.toThrow();
+});
 
 describe("Intervals.icu runtime configuration", () => {
   it("allows the complete provider group to be absent", () => {

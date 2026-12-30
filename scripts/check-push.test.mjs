@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { checkoutEnvironment } from './git-environment.mjs';
+import { installGitHooks } from './install-git-hooks.mjs';
 import { readFileSync } from 'node:fs';
 import { assertClean, assertUpdates, checks, runChecks } from './check-push.mjs';
 const head = 'a'.repeat(40), old = 'b'.repeat(40);
@@ -36,24 +39,56 @@ test('dirty worktree and HEAD changes both block delivery', () => {
   assert.doesNotThrow(() => assertClean('', head, head));
 });
 
-test('hook installation refuses an existing default hook even from another working directory', async () => {
-  const { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { spawnSync } = await import('node:child_process');
-  const directory = mkdtempSync(join(tmpdir(), 'soy-push-installer-'));
-  const repo = join(directory, 'repo'); mkdirSync(repo);
-  const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
-  try {
-    assert.equal(git('init', '--quiet').status, 0);
-    mkdirSync(join(repo, 'scripts')); mkdirSync(join(repo, '.githooks'));
-    copyFileSync(new URL('./install-git-hooks.mjs', import.meta.url), join(repo, 'scripts/install-git-hooks.mjs'));
-    copyFileSync(new URL('../.githooks/pre-push', import.meta.url), join(repo, '.githooks/pre-push'));
-    writeFileSync(join(repo, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
-    const result = spawnSync(process.execPath, [join(repo, 'scripts/install-git-hooks.mjs')], { cwd: directory, encoding: 'utf8' });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Existing pre-push hook was not overwritten/);
-    assert.equal(git('config', '--local', '--get', 'core.hooksPath').status, 1);
-    assert.equal(readFileSync(join(repo, '.git/hooks/pre-push'), 'utf8'), '#!/bin/sh\nexit 0\n');
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+test('a linked worktree hook cannot redirect child Git commands', () => {
+  const inherited = {
+    PATH: '/tools', GIT_DIR: '/project/.git/worktrees/test', GIT_WORK_TREE: '/project',
+    GIT_COMMON_DIR: '/project/.git', GIT_INDEX_FILE: '/project/index',
+    GIT_CONFIG_PARAMETERS: 'inherited', GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.bare', GIT_CONFIG_VALUE_0: 'true'
+  };
+  assert.deepEqual(checkoutEnvironment(inherited), { PATH: '/tools' });
+  assert.equal(inherited.GIT_DIR, '/project/.git/worktrees/test');
+});
+
+// Exercise the installer without creating a repository or running any Git writes.
+const root = resolve(import.meta.dirname, '..');
+function installerFixture({ current = '', top = root } = {}) {
+  const writes = [];
+  function runGit(args, cwd) {
+    assert.equal(cwd, root);
+    switch (args.join(' ')) {
+      case 'config --get core.hooksPath': return { status: current ? 0 : 1, stdout: current };
+      case 'rev-parse --git-path hooks/pre-push': return { status: 0, stdout: '.git/hooks/pre-push' };
+      case 'rev-parse --show-toplevel': return { status: 0, stdout: top };
+      case 'config --local core.hooksPath .githooks':
+        writes.push(args);
+        return { status: 0 };
+      default: assert.fail('Unexpected Git command');
+    }
+  }
+  return { runGit, writes };
+}
+
+test('a default pre-push hook is resolved from the checkout and preserved', () => {
+  const { runGit, writes } = installerFixture();
+  assert.throws(() => installGitHooks(runGit, path => {
+    assert.equal(path, resolve(root, '.git/hooks/pre-push'));
+    return true;
+  }), /Existing pre-push hook was not overwritten/);
+  assert.deepEqual(writes, []);
+});
+
+test('custom hooks and a different repository root both prevent installation', () => {
+  const custom = installerFixture({ current: 'user-hooks' });
+  assert.throws(() => installGitHooks(custom.runGit), /Custom hooksPath/);
+  assert.deepEqual(custom.writes, []);
+  const foreign = installerFixture({ top: import.meta.dirname });
+  assert.throws(() => installGitHooks(foreign.runGit, () => false), /outside this checkout/);
+  assert.deepEqual(foreign.writes, []);
+});
+
+test('an unobstructed installation sets only the local hooks path', () => {
+  const { runGit, writes } = installerFixture();
+  installGitHooks(runGit, () => false);
+  assert.deepEqual(writes, [['config', '--local', 'core.hooksPath', '.githooks']]);
 });

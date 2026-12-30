@@ -1464,7 +1464,7 @@ export class NutritionRepository implements NutritionStore {
   /** {@inheritDoc NutritionStore.listMealsForLocalDateRange} */
   public listMealsForLocalDateRange(personId: string, from: string, to: string): Promise<readonly Meal[]> {
     return this.database.db.transaction(async (transaction) => {
-      const rows = await transaction.select({ meal: meals }).from(meals)
+      const rows = await transaction.select({ meal: meals, source: sourceReferences }).from(meals)
         .innerJoin(sourceReferences, and(eq(meals.sourceReferenceId, sourceReferences.id), eq(meals.personId, sourceReferences.personId)))
         .where(and(
         eq(meals.personId, personId),
@@ -1477,7 +1477,19 @@ export class NutritionRepository implements NutritionStore {
         sql`${meals.occurredAt} desc nulls last`,
         desc(meals.id)
       );
-      return Promise.all(rows.map((row) => this.serializeMealRow(transaction, row.meal)));
+      // Bound parameter counts even for dense histories. Preserve the ledger and item order.
+      const byMeal = new Map<string, MealItemRow[]>();
+      for (let offset = 0; offset < rows.length; offset += 2000) {
+        const ids = rows.slice(offset, offset + 2000).map(({ meal }) => meal.id);
+        const items = await transaction.select().from(mealItems)
+          .where(inArray(mealItems.mealId, ids)).orderBy(mealItems.mealId, mealItems.position);
+        for (const item of items) {
+          const bucket = byMeal.get(item.mealId) ?? [];
+          bucket.push(item);
+          byMeal.set(item.mealId, bucket);
+        }
+      }
+      return rows.map(({ meal, source }) => serializeMeal(meal, byMeal.get(meal.id) ?? [], source));
     });
   }
 

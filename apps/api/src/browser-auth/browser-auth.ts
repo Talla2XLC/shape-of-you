@@ -3,6 +3,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { jwtVerify, SignJWT, createRemoteJWKSet, type JWTPayload } from "jose";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
+import { BrowserLogoutSchema, type JournalHintSchema } from "@shape-of-you/contracts";
+import type { BrowserSessions } from "./session-store.js";
 import type { AuthorizedPerson } from "../storage/identity-subject-mapping-repository.js";
 import type { RecoveryErasureRequest } from "@shape-of-you/contracts";
 import { ApplicationError } from "../domain/errors.js";
@@ -19,6 +21,9 @@ const maxReturnToLength = 2_048;
 
 /** Verified browser authority suitable for the request Person context. */
 export interface BrowserSession {
+  readonly version?: string;
+  readonly view?: string;
+  readonly language?: "en" | "ru";
   readonly personId: string;
   readonly subject: string;
   readonly roles: readonly string[];
@@ -26,6 +31,7 @@ export interface BrowserSession {
 
 /** Dependencies for the API-owned browser OAuth boundary. */
 export interface BrowserAuthOptions {
+  readonly sessions: BrowserSessions;
   readonly origin: string;
   readonly issuer: string;
   readonly jwksUri: string;
@@ -83,6 +89,21 @@ export class BrowserAuth {
   }
 
   public register(fastify: FastifyInstance): void {
+    const sessions=this.options.sessions;
+    let retrying=false;
+    const retry=setInterval(async()=>{
+      if(retrying || !sessions.retryPending) return;
+      retrying=true;
+      try { await sessions.retryPending(); }
+      catch { fastify.log.warn("Session cleanup deferred"); }
+      finally { retrying=false; }
+    },30000);
+    retry.unref();
+    const streams=new Set<FastifyReply["raw"]>();
+    fastify.addHook("preClose",async()=>{
+      clearInterval(retry);
+      for(const stream of streams) stream.end();
+    });
     fastify.get("/browser-auth/sign-in", async (request, reply) => {
       const state = randomToken();
       const verifier = randomToken();
@@ -158,6 +179,7 @@ export class BrowserAuth {
             : [];
           const startedAtSeconds = Math.floor(transaction.startedAt / 1_000);
           if (
+            !session.roles.some(role=>role==="owner" || role==="editor") ||
             payload.sub !== transaction.subject ||
             session.subject !== transaction.subject ||
             session.personId !== transaction.personId ||
@@ -184,8 +206,15 @@ export class BrowserAuth {
           return;
         }
         const person = persons[0]!;
-        const session = await this.sign({ personId: person.personId, subject: payload.sub, roles: person.roles }, sessionTtlSeconds, "browser-session");
+        if (typeof payload.sid !== "string" || !payload.sid || payload.sid.length > 200) throw new BrowserAuthorizationError("Session binding required");
+        const session = randomToken();
         const csrf = randomToken();
+        try {
+          await this.options.sessions.create(session,csrf,{ subject:payload.sub, sid:payload.sid, personId:person.personId },sessionTtlSeconds);
+        } catch {
+          reply.code(503).send({ error:"SESSION_UNAVAILABLE" });
+          return;
+        }
         setCookie(reply, sessionCookieName, session, { httpOnly: true, maxAge: sessionTtlSeconds });
         setCookie(reply, csrfCookieName, csrf, { httpOnly: false, maxAge: sessionTtlSeconds });
         reply.redirect(new URL(transaction.returnTo, this.origin).toString());
@@ -199,16 +228,75 @@ export class BrowserAuth {
     });
 
     fastify.post("/browser-auth/sign-out", async (request, reply) => {
-      await this.requireWrite(request);
+      const handle = readCookie(request.headers.cookie, sessionCookieName);
+      const csrf = this.csrf(request);
+      if (!handle || !csrf) return reply.code(401).send();
+      try {
+        if (!await this.options.sessions.close(handle,csrf) && await this.options.sessions.read(handle)) return reply.code(401).send();
+      } catch { return reply.code(503).send(); }
       clearCookie(reply, sessionCookieName);
       clearCookie(reply, csrfCookieName);
       reply.code(204).send();
     });
 
+    fastify.post<{ Body: { logout_token: string } }>("/browser-auth/backchannel-logout",
+      { schema: { body: BrowserLogoutSchema } }, async (request,reply) => {
+        if (request.headers.origin) return reply.code(403).send();
+        try {
+          const token = request.body.logout_token;
+          assertAllowedIdentityTokenKid(token,this.options.deniedIdentityKids ?? new Set());
+          const { payload } = await jwtVerify(token,this.jwks,{ issuer:this.options.issuer,
+            audience:this.options.clientId, algorithms:["ES256"], maxTokenAge:"2m",
+            requiredClaims:["exp","jti","sid","sub","iat","events"] });
+          const event = (payload.events as Record<string,unknown>)?.["http://schemas.openid.net/event/backchannel-logout"];
+          if (!event || typeof event !== "object" || Array.isArray(event) || "nonce" in payload ||
+              typeof payload.sid !== "string" || !payload.sub || !payload.jti || !/^[a-f0-9-]{36}$/.test(payload.jti)) {
+            return reply.code(400).send();
+          }
+          await this.options.sessions.invalidate(payload.sub,payload.sid,payload.jti);
+          return reply.code(200).header("cache-control","no-store").send({});
+        } catch { return reply.code(400).send(); }
+      });
+    fastify.get("/browser-auth/events", async (request,reply) => {
+      if (request.headers.origin && request.headers.origin !== this.origin.origin) return reply.code(403).send();
+      const initial = await this.requireRead(request);
+      if(streams.size>=256) return reply.code(503).send();
+      reply.hijack();
+      const stream = reply.raw;
+      streams.add(stream);
+      stream.writeHead(200,{"content-type":"text/event-stream","cache-control":"no-store","x-accel-buffering":"no"});
+      const emit = (value: typeof JournalHintSchema.enum[number]) => stream.write("data: " + value + "\n\n");
+      stream.write("retry: 5000\nid: "+initial.version+"\nevent: snapshot\ndata: "+initial.version+"\n\n");
+      let timer: NodeJS.Timeout;
+      const tick = async () => {
+        if (stream.destroyed) return;
+        try {
+          const current = await this.requireRead(request);
+          if (stream.destroyed) return;
+          if (current.version !== initial.version) {
+            emit("refresh");
+            stream.end();
+            return;
+          }
+          if (!stream.write(": ok\n\n")) { stream.end(); return; }
+          timer=setTimeout(tick,3500);
+        } catch (error) {
+          if (!stream.destroyed) {
+            emit(error instanceof BrowserAuthorizationError ? "ended" : "unavailable");
+            stream.end();
+          }
+        }
+      };
+      timer=setTimeout(tick,3500);
+      stream.once("close",()=>{clearTimeout(timer);streams.delete(stream);});
+    });
     fastify.get("/browser-auth/session", async (request, reply) => {
       reply.header("cache-control", "no-store");
       try {
-        await this.requireRead(request);
+        const session = await this.requireRead(request);
+        reply.header("content-language", session.language ?? "en");
+        if (session.version) reply.header("x-journal-version",session.version);
+        if (session.view) reply.header("x-journal-view",session.view);
         reply.code(204).send();
       } catch (error) {
         if (error instanceof BrowserAuthorizationError) {
@@ -227,6 +315,7 @@ export class BrowserAuth {
         done();
         return;
       }
+      reply.header("cache-control","no-store");
       if (request.url.startsWith("/v1/chat-assistant/launch")) {
         reply.header("cache-control", "no-store");
         reply.header("referrer-policy", "no-referrer");
@@ -246,28 +335,35 @@ export class BrowserAuth {
     });
   }
 
+  /** Resolves live authority without extending the login. */
   public async requireRead(request: FastifyRequest): Promise<BrowserSession> {
-    const raw = readCookie(request.headers.cookie, sessionCookieName);
-    if (!raw) throw new BrowserAuthorizationError("Browser sign-in is required");
-    try {
-      const payload = await this.verifyApiToken(raw);
-      if (!payload.sub || typeof payload.personId !== "string" || !Array.isArray(payload.roles)) {
-        throw new Error("Malformed session");
-      }
-      return { personId: payload.personId, subject: payload.sub, roles: payload.roles.filter((item): item is string => typeof item === "string") };
-    } catch {
-      throw new BrowserAuthorizationError("Browser sign-in is required");
-    }
+    return this.authorize(request);
   }
 
+  /** Requires a session-bound CSRF proof as well as an exact browser origin. */
   public async requireWrite(request: FastifyRequest): Promise<BrowserSession> {
-    const session = await this.requireRead(request);
-    const origin = request.headers.origin;
-    const csrf = request.headers["x-csrf-token"];
-    const expected = readCookie(request.headers.cookie, csrfCookieName);
-    if (origin !== this.origin.origin || typeof csrf !== "string" || !expected || !safeEqual(csrf, expected)) {
-      throw new BrowserAuthorizationError("Browser write was not accepted");
+    const csrf = this.csrf(request);
+    if (!csrf) throw new BrowserAuthorizationError("Browser write was not accepted");
+    const session=await this.authorize(request,csrf);
+    if(!session.roles.some(role=>role==="owner" || role==="editor")) {
+      throw new ApplicationError("Read-only access",403,"FORBIDDEN");
     }
+    return session;
+  }
+
+  private csrf(request: FastifyRequest) {
+    const header = request.headers["x-csrf-token"];
+    const expected = readCookie(request.headers.cookie, csrfCookieName);
+    return request.headers.origin === this.origin.origin && typeof header === "string" &&
+      expected && safeEqual(header,expected) ? header : null;
+  }
+
+  private async authorize(request: FastifyRequest, csrf?: string) {
+    const raw = readCookie(request.headers.cookie, sessionCookieName);
+    const session = raw && await this.options.sessions.read(raw,csrf).catch(() => {
+      throw new ApplicationError("Session status unavailable",503,"SESSION_UNAVAILABLE");
+    });
+    if (!session) throw new BrowserAuthorizationError("Browser sign-in is required");
     return session;
   }
 
@@ -276,7 +372,7 @@ export class BrowserAuth {
     if (!raw) return null;
     try {
       const payload = await this.verifyApiToken(raw);
-      if (typeof payload.state !== "string" || typeof payload.verifier !== "string") return null;
+      if (payload.sub !== "oauth-transaction" || typeof payload.state !== "string" || typeof payload.verifier !== "string") return null;
       if (payload.kind === "recovery_erasure") {
         return typeof payload.authorityId === "string" &&
           typeof payload.connectionId === "string" &&
@@ -354,7 +450,7 @@ export class BrowserAuth {
   }
 
   private sign(payload: Record<string, unknown>, ttl: number, purpose: string): Promise<string> {
-    return new SignJWT(payload).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer(this.options.origin).setAudience(this.options.origin).setSubject(purpose === "browser-session" ? String(payload.subject) : purpose).setIssuedAt().setExpirationTime(`${ttl}s`).sign(this.key);
+    return new SignJWT(payload).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer(this.options.origin).setAudience(this.options.origin).setSubject(purpose).setIssuedAt().setExpirationTime(`${ttl}s`).sign(this.key);
   }
 }
 

@@ -1,8 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { coverageDirectionLabel, coverageExplanation, coverageSummary, createLatestRequestGate, dayRoute, formatCoverageFreshness, formatCoverageGap, insightEvidenceLinks, insightSources, isIanaTimezone, isLocalDate, trailingRange, type PersonalInsight, type ProgressDataDirection } from "../app/lib/progress";
+import { coverageDirectionLabel, coverageExplanation, coverageSummary, createLatestRequestGate, dayRoute, evidenceDate, formatCoverageFreshness, formatCoverageGap, insightEvidenceLinks, insightSources, isIanaTimezone, isLocalDate, trailingRange, type PersonalInsight, type ProgressDataDirection } from "../app/lib/progress";
 
 describe("progress route contracts", () => {
+  it("uses only the record date for drill-down and rejects unexpected links", async () => {
+    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ localDate: "2026-12-28" })));
+    vi.stubGlobal("fetch", request);
+    try {
+      expect(await evidenceDate("/api/v1/weight-measurements/w1")).toBe("2026-12-28");
+      await expect(evidenceDate("/unrelated")).rejects.toThrow();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("builds trailing inclusive presets", () => {
     expect(trailingRange("2026-08-18", 7)).toEqual({ from: "2026-08-12", to: "2026-08-18" });
     expect(trailingRange("2026-03-01", 30)).toEqual({ from: "2026-01-31", to: "2026-03-01" });

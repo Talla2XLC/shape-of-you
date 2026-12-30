@@ -1139,14 +1139,14 @@ describe("API migration chain", () => {
       await runMigrations(url);
       const verification = new Pool({ connectionString: url });
       const result = await verification.query<{
-        measured_at: string;
+        measured_at: Date;
         temporal_precision: string;
       }>(
-        `select measured_at::text, temporal_precision
+        `select measured_at, temporal_precision
            from weight_measurements where dedupe_key = 'migration:precision'`
       );
       expect(result.rows[0]).toEqual({
-        measured_at: "2026-08-20 06:00:00+00",
+        measured_at: new Date("2026-08-20T06:00:00Z"),
         temporal_precision: "instant"
       });
       await verification.end();
@@ -1230,26 +1230,26 @@ describe("API migration chain", () => {
       await runMigrations(url);
       const verification = new Pool({ connectionString: url });
       const result = await verification.query<{
-        measured_at: string;
+        measured_at: Date;
         temporal_precision: string;
       }>(
-        `select measured_at::text, temporal_precision
+        `select measured_at, temporal_precision
            from body_measurement_sessions
           where dedupe_key = 'migration:body-precision'`
       );
       expect(result.rows[0]).toEqual({
-        measured_at: "2026-08-20 06:00:00+00",
+        measured_at: new Date("2026-08-20T06:00:00Z"),
         temporal_precision: "instant"
       });
       const meal = await verification.query<{
-        occurred_at: string;
+        occurred_at: Date;
         temporal_precision: string;
       }>(
-        `select occurred_at::text, temporal_precision from meals
+        `select occurred_at, temporal_precision from meals
           where dedupe_key = 'migration:meal-precision'`
       );
       expect(meal.rows[0]).toEqual({
-        occurred_at: "2026-08-20 12:00:00+00",
+        occurred_at: new Date("2026-08-20T12:00:00Z"),
         temporal_precision: "instant"
       });
       await verification.end();

@@ -2,19 +2,25 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkoutEnvironment } from './git-environment.mjs';
 
 /** Required application checks; `pnpm test` includes every service's integration suite. */
 export const checks = ['pnpm install --frozen-lockfile', 'node --test scripts/check-push.test.mjs', 'pnpm lint', 'pnpm typecheck', 'pnpm build', 'pnpm test', 'node scripts/validate-docs.mjs'];
 const root = fileURLToPath(new URL('../', import.meta.url));
-const execute = (command) => spawnSync(command, { cwd: root, shell: true, stdio: 'inherit' }).status ?? 1;
 const git = (...args) => {
   const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
   if (result.status !== 0) throw new Error('Cannot verify Git state');
   return result.stdout.trim();
 };
 
+// Keep the hook's original Git context only for the HEAD and cleanliness checks.
+function verificationRunner() {
+  const env = checkoutEnvironment();
+  return command => spawnSync(command, { cwd: root, env, shell: true, stdio: 'inherit' }).status ?? 1;
+}
+
 /** Runs all mandatory checks in order; a failed prerequisite or check stops immediately. */
-export function runChecks(run = execute) {
+export function runChecks(run = verificationRunner()) {
   if (run('docker info > /dev/null') !== 0) throw new Error('Docker is required for integration tests; push is blocked. Start Docker and retry.');
   for (const command of checks) {
     process.stdout.write(`\nChecking: ${command}\n`);

@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shape of You · Account &amp; journal preview</title>
+<style>body{margin:0;background:#faf6ef}body:has([data-mode="dark"]){background:#19151c}button,select{cursor:pointer}</style>
+</head>
+<body>
+<div id="soy-account" aria-label="Shape of You">
+  <div class="soy-bar">
+    <div class="soy-width">
+      <strong id="soy-demo">Макет</strong>
+      <select id="soy-scene" aria-label="Сценарий"></select>
+      <button id="soy-lang" type="button">EN</button>
+      <button id="soy-mode" type="button" aria-label="Тёмная тема"></button>
+    </div>
+  </div>
+  <div class="soy-width">
+    <header>
+      <button type="button" data-go="home"><img id="soy-brand" alt="Shape of You"></button>
+      <nav aria-label="Shape of You"></nav>
+    </header>
+    <main aria-live="polite"></main>
+  </div>
+</div>
+<style>
+#soy-account {
+  --paper:#faf6ef;--surface:#fffdfa;--text:#341f32;--soft:#705e68;--rule:#e8dfd8;
+  --hot:#aa371f;--solid:#341f32;--label:#fff;--wash:#f2e9e3;--red:#942516;--warn:#ffe3d8;
+  --mint:#dcebdd;--peach:#ffdfcd;--gold:#ffe9ad;--lilac:#e5ddf9;--radius:25px;--space:26px;
+  color:var(--text);background:var(--paper);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  text-align:left;overflow-wrap:anywhere;container-type:inline-size;padding-bottom:32px;color-scheme:light;
+}
+#soy-account[data-mode=dark] {
+  --paper:#19151c;--surface:#2a212c;--text:#fff5ee;--soft:#cebbc8;--rule:#50404f;
+  --hot:#ffa087;--solid:#ffad90;--label:#301924;--wash:#483541;--red:#ffc0b3;--warn:#582b32;
+  --mint:#234235;--peach:#4b2d28;--gold:#44351f;--lilac:#362c4c;color-scheme:dark;
+}
+#soy-account * {box-sizing:border-box}
+#soy-account :is(h1,h2,h3,p,figure) {margin:0;color:inherit}
+#soy-account .soy-width {width:min(92%,1108px);margin:auto}
+#soy-account :is(button,select) {appearance:auto;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;max-width:100%;padding:0 14px;background:transparent;color:inherit;font:600 14px/1.32 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;border:0;border-radius:30px;white-space:normal}
+#soy-account :is(button,select):hover {background:var(--wash);color:var(--hot)}
+#soy-account :focus-visible {outline:3px solid var(--hot);outline-offset:2px}
+#soy-account svg {width:20px;height:20px;flex-shrink:0}
+#soy-account .soy-bar {background:var(--wash)}
+#soy-account .soy-bar .soy-width {display:flex;gap:8px;align-items:center;padding-right:82px}
+#soy-account .soy-bar strong {font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--hot)}
+#soy-account .soy-bar select {flex:1;min-width:0;margin-right:auto;border-radius:0;padding:0 5px;max-width:320px;background:var(--wash)}
+#soy-account .soy-bar button {min-width:44px;padding:0 8px}
+#soy-account header {display:flex;justify-content:space-between;align-items:center;padding:15px 0;gap:12px;border-bottom:1px solid var(--rule)}
+#soy-account header>button {padding:0}
+#soy-account header img {display:block;width:166px}
+#soy-account nav {display:flex;gap:6px;color:var(--soft)}
+#soy-account nav button[aria-current=page] {background:var(--peach);color:var(--text)}
+#soy-account main {padding-top:26px}
+#soy-account h1 {font:400 clamp(35px,5.3cqw,54px)/1.08 Georgia,serif;letter-spacing:-.043em;margin:0 0 24px;text-wrap:balance}
+#soy-account h2 {font:700 23px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:-.03em;text-wrap:balance}
+#soy-account p {color:var(--soft);margin:10px 0 0;line-height:1.48}
+#soy-account .soy-layout {display:grid;grid-template-columns:1.55fr 1fr;gap:20px;align-items:start}
+#soy-account :is(article,aside) {border:1px solid var(--rule);background:var(--surface);border-radius:var(--radius);min-width:0}
+#soy-account article,#soy-account .soy-tip {padding:var(--space)}
+#soy-account aside {overflow:hidden}
+#soy-account aside img {display:block;width:100%;aspect-ratio:2;object-fit:cover}
+#soy-account aside p {font-size:15px}
+#soy-account .soy-lead {display:flex;gap:14px;align-items:center;margin-bottom:16px}
+#soy-account .soy-kicker {font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--hot);font-weight:700;display:block;margin-bottom:5px}
+#soy-account .soy-round {display:inline-grid;place-items:center;border-radius:50%;width:46px;height:46px;flex:none;color:var(--text);background:var(--peach)}
+#soy-account .soy-round svg {width:23px;height:23px}
+#soy-account .soy-mint {background:var(--mint)}
+#soy-account .soy-lilac {background:var(--lilac)}
+#soy-account .soy-gold {background:var(--gold)}
+#soy-account .soy-item {display:flex;width:100%;padding:17px 0;align-items:center;justify-content:flex-start;gap:15px;text-align:left;border-radius:0;font-size:16px;line-height:1.35}
+#soy-account button.soy-item:hover {background:transparent}
+#soy-account .soy-item + .soy-item {border-top:1px solid var(--rule)}
+#soy-account .soy-item>span:nth-child(2) {flex:1}
+#soy-account .soy-item small {display:block;font-weight:450;color:var(--soft);margin-top:4px;font-size:14px}
+#soy-account .soy-actions {display:flex;flex-wrap:wrap;gap:9px;margin-top:21px;align-items:center}
+#soy-account .soy-actions button {min-height:46px;padding:10px 18px;background:var(--wash);font-size:15px}
+#soy-account .soy-actions button.soy-main {background:var(--solid);color:var(--label)}
+#soy-account .soy-actions button.soy-risk {background:var(--warn);color:var(--red)}
+#soy-account .soy-actions button:hover {box-shadow:inset 0 0 0 2px var(--hot)}
+#soy-account .soy-note {border-radius:16px;margin:18px 0 4px;padding:15px 17px;font-size:15px;background:var(--mint)}
+#soy-account .soy-note.soy-caution {background:var(--warn);color:var(--red)}
+#soy-account .soy-value {display:block;padding:14px 16px;border-radius:14px;background:var(--paper);border:1px solid var(--rule);font-size:17px;font-weight:600;margin:16px 0;letter-spacing:.025em}
+#soy-account .soy-code {display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+#soy-account .soy-code span {background:var(--paper);border:1px solid var(--rule);padding:10px 0;text-align:center;font:23px/1.2 monospace;border-radius:11px;flex:1;max-width:52px}
+#soy-account .soy-qr {display:grid;justify-items:center;width:fit-content;background:var(--paper);padding:12px 25px;margin:15px 0;border-radius:16px;font-size:13px}
+#soy-account .soy-qr svg {width:84px;height:84px}
+#soy-account .soy-item em {font-size:14px;font-weight:600;font-style:normal;text-align:right;max-width:30%}
+@container (max-width:760px) {
+  #soy-account .soy-layout {grid-template-columns:1fr;gap:14px}
+  #soy-account .soy-width {width:92%;--space:20px}
+  #soy-account aside img {max-height:210px}
+  #soy-account header img {width:138px}
+  #soy-account nav span {display:none}
+  #soy-account nav button {width:44px;padding:0}
+  #soy-account nav {gap:2px}
+  #soy-account .soy-bar .soy-width {gap:2px}
+  #soy-account .soy-bar select {font-size:16px}
+  #soy-account main {padding-top:20px}
+  #soy-account h1 {margin-bottom:18px}
+}
+@container (max-width:480px) {
+  #soy-account .soy-width {--space:16px}
+  #soy-account .soy-bar .soy-width {padding:0;flex-wrap:wrap;gap:0}
+  #soy-account .soy-bar select {order:3;flex-basis:100%;max-width:none;border-top:1px solid var(--rule)}
+  #soy-account .soy-bar strong {margin-right:12px}
+  #soy-account header {padding:9px 0;gap:4px}
+  #soy-account header img {width:128px}
+  #soy-account .soy-item {gap:10px;padding:14px 0;font-size:15px}
+  #soy-account .soy-round {width:36px;height:36px}
+  #soy-account .soy-round svg {width:19px;height:19px}
+  #soy-account .soy-actions button {width:100%}
+  #soy-account h2 {font-size:21px}
+  #soy-account .soy-code {gap:4px}
+  #soy-account .soy-item em {max-width:25%;font-size:13px}
+}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('soy-account');
+  const el = selector => root.querySelector(selector);
+  const paths = {
+    moon:'M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z',
+    sun:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z',
+    arrow:'m9 5 7 7-7 7',ok:'m4 12 5 5L20 6',
+    shield:'M12 2 3 6v5q0 7 9 11 9-4 9-11V6Zm-4 10 3 3 5-6',
+    key:'M15 3a6 6 0 0 0-5.7 8L2 18v4h4v-3h3v-3l3-2A6 6 0 1 0 15 3Zm1 4h.1',
+    phone:'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2Zm4 16h2',
+    screen:'M3 4h18v13H3zM1 20h22',
+    mail:'M3 4h18v16H3zM3 6l9 7 9-7',
+    user:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21q0-7 8-7t8 7Z',
+    book:'M5 3h15v18H5zM3 8h4m-4 8h4m4-8h5m-5 4h4',
+    run:'M2 12h6l3-8 4 16 2-8h5',
+    code:'M9 3 6 21M18 3l-3 18M3 9h18M2 15h18',
+    time:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM12 6v6l4 2',
+    food:'M3 11h18q-2 9-9 9t-9-9ZM6 7l2-4m4 4 2-4m3 4 2-4',
+    qr:'M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm9-12v3m0 3v5h4v2h5m-9 2v3h3m3-2v2h3M3 12h4m10 0h4',
+    lock:'M5 10h14v11H5zm3 0V7a4 4 0 0 1 8 0v3m-4 4v3'
+  };
+  const icon = id => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[id]+'"/></svg>';
+  const scenes = {
+    home:'Безопасность|Security',profile:'Профиль и язык|Profile and language',keys:'Ключи доступа|Passkeys',add:'Запасной ключ|Spare passkey',pair:'Два ключа|Two passkeys',
+    setup:'Настройка восстановления|Recovery setup',verify:'Подтверждение ключом|Verify with passkey',address:'Адрес для восстановления|Recovery email',confirm:'Проверка почты|Verify email',factor:'Выбор второго способа|Second method',app:'Аутентификатор|Authenticator',backup:'Резервные коды|Backup codes',ready:'Восстановление настроено|Recovery enabled',disable:'Отключение восстановления|Turn off recovery',
+    lost:'Потеря устройства|Lost device',email:'Код из письма|Email code',expired:'Код просрочен|Expired code',otp:'Код приложения|Authenticator code',reserve:'Ввод резервного кода|Use backup code',help:'Нет доступа к кодам|Cannot access codes',replace:'Замена ключей|Replace passkeys',cancel:'Выпуск отменён|Creation cancelled',done:'Доступ восстановлен|Recovery complete',
+    devices:'Устройства|Devices',one:'Выход на телефоне|Sign out phone',single:'Телефон отключён|Phone signed out',all:'Выход везде|Sign out everywhere',waiting:'Проверка выхода|Checking sign-out',error:'Выход не подтверждён|Sign-out unconfirmed',locked:'Сеанс завершён|Session ended',
+    day:'Дневник сегодня|Today’s journal',update:'Изменения в дневнике|Journal updated',conflict:'Несохранённая запись|Unsaved entry',language:'Язык изменён|Language updated',offline:'Связь прервана|Connection lost',erased:'Данные удалены|Data erased',
+    manual:'Настройка без камеры|Setup without camera',invalid:'Ошибка кода|Invalid code',local:'Выход здесь|Sign out here',draft:'Проверка правок|Review changes',saved:'Запись сохранена|Entry saved'
+  };
+  const state = {scene:'home',dark:matchMedia('(prefers-color-scheme:dark)').matches,en:false,method:'app',spare:false,extra:false,protected:false,phone:true};
+  const design = {radius:25,space:26};
+  const t = v => v.split('|')[state.en?1:0] || v.split('|')[0];
+  const round = (id,tone='peach') => '<span class="soy-round soy-'+tone+'">'+icon(id)+'</span>';
+  const btn = (action,label,kind='') => '<button type="button" class="soy-'+kind+'" data-go="'+action+'">'+t(label)+'</button>';
+  const act = (...buttons) => '<div class="soy-actions">'+buttons.join('')+'</div>';
+  const item = (id,tone,name,sub,target='',value='') => {
+    const tag = target?'button':'div';
+    return '<'+tag+' class="soy-item"'+(target?' type="button" data-go="'+target+'"':'')+'>'+round(id,tone)+'<span><b>'+t(name)+'</b><small>'+t(sub)+'</small></span>'+(target?icon('arrow'):value?'<em>'+t(value)+'</em>':'')+'</'+tag+'>';
+  };
+  const note = (copy,warn=false) => '<div class="soy-note'+(warn?' soy-caution" role="alert"':'"')+'>'+t(copy)+'</div>';
+  const val = copy => '<div class="soy-value">'+t(copy)+'</div>';
+  const pin = '<div class="soy-code" aria-hidden="true">'+'<span>•</span>'.repeat(6)+'</div>';
+  const intro = (symbol,kicker,title,copy='') => '<div class="soy-lead">'+round(symbol,'gold')+'<div><span class="soy-kicker">'+t(kicker)+'</span><h2>'+t(title)+'</h2></div></div>'+(copy?'<p>'+t(copy)+'</p>':'');
+  const main = (id,text) => btn(id,text,'main');
+  const back = (id='home') => btn(id,'Назад|Back');
+  const retry = id => main(id,'Повторить|Try again');
+  const cancel = (id='home') => btn(id,'Отмена|Cancel');
+  const risk = (id,text) => btn(id,text,'risk');
+  const reset = 'Восстановление|Recovery';
+  const mail = 'a•••@example.com';
+  const ask = 'Подтвердить ключом|Verify with passkey';
+  const lost = 'Не получается войти?|Can’t sign in?';
+  const codes = 'Резервные коды|Backup codes';
+  const settings = 'Настройки|Settings';
+  const devices = 'Устройства|Devices';
+  const account = 'Безопасность|Security';
+  const app = 'Приложение-аутентификатор|Authenticator app';
+  const render = () => {
+    const login = main('day','Войти с ключом|Sign in with passkey');
+    const s = state.scene;
+    const ready = state.protected;
+    const isDevice = ['devices','one','all','local','single','waiting','error'].includes(s);
+    const journal = ['day','update','conflict','language','draft','saved'].includes(s);
+    const recovery = ['lost','email','expired','otp','reserve','invalid','help','replace','cancel','done'].includes(s);
+    const privateView = ['locked','erased','offline','waiting','error'].includes(s);
+    root.lang = state.en?'en':'ru';
+    root.dataset.mode = state.dark?'dark':'light';
+    root.style.setProperty('--radius',design.radius+'px');
+    root.style.setProperty('--space',design.space+'px');
+    el('#soy-brand').src = state.dark?'../../public/brand/logo-dark.svg':'../../public/brand/logo-light.svg';
+    el('#soy-demo').textContent = t('Макет|Demo');
+    const selector = el('#soy-scene');
+    selector.setAttribute('aria-label',t('Сценарий|Scenario'));
+    selector.innerHTML = Object.entries(scenes).map(([key,v],i)=>'<option value="'+key+'">'+String(i+1).padStart(2,'0')+' · '+t(v)+'</option>').join('');
+    selector.value = s;
+    el('#soy-mode').innerHTML = icon(state.dark?'sun':'moon');
+    el('#soy-mode').setAttribute('aria-label',t(state.dark?'Светлая тема|Light mode':'Тёмная тема|Dark mode'));
+    el('#soy-lang').textContent = state.en?'RU':'EN';
+    el('#soy-lang').setAttribute('aria-label',state.en?'Русский':'English');
+    el('header>button').dataset.go = recovery||privateView?'lost':'home';
+    el('nav').innerHTML = recovery||privateView?'':[['day','book','Дневник|Journal'],['home','shield',account],['profile','user','Профиль|Profile']].map(([key,id,v])=>'<button type="button" data-go="'+key+'" aria-label="'+t(v)+'"'+(key===(journal?'day':s==='profile'?'profile':'home')?' aria-current="page"':'')+'>'+icon(id)+'<span>'+t(v)+'</span></button>').join('');
+    let title = recovery?'Вернуть доступ|Recover access':isDevice?devices:journal?'Сегодня|Today':account;
+    let tip = 'Если потеряете телефон|If you lose your phone';
+    let body = 'Запасной ключ у другого провайдера или на физическом носителе позволит войти без ожидания письма.|A spare passkey with another provider or on a hardware key lets you sign in without waiting for an email.';
+    let link = state.spare?btn('keys','Мои ключи|My passkeys'):main('add','Добавить запасной ключ|Add spare passkey');
+    let content = '';
+    if(isDevice){
+      tip = 'Что останется подключено?|What stays connected?';
+      body = 'Выход из браузера сохраняет ключи доступа и подключения других приложений. Названия устройств приблизительные.|Signing out of a browser keeps your passkeys and app connections. Device names are approximate.';
+      link = '';
+    } else if(recovery || privateView){
+      tip = 'Коды только для вас|Keep your codes private';
+      body = 'Вводите коды только на странице входа Shape of You. Сотрудники поддержки никогда их не попросят.|Only enter codes on the Shape of You sign-in page. Support will never ask for them.';
+      link = '';
+    } else if(journal || s==='profile'){
+      tip = 'Один профиль для всех устройств|One profile across devices';
+      body = 'Язык меняется во всех открытых дневниках. Для каждого браузера можно выбрать свою тему.|Language updates across your open journals. Each browser can use its own theme.';
+      link = btn(s==='profile'?'day':'profile',s==='profile'?'Открыть дневник|Open journal':settings);
+    } else if(['keys','add','pair'].includes(s)){
+      tip = 'Ключ и устройство|Passkeys and devices';
+      body = 'Один ключ может синхронизироваться между устройствами. Чтобы закрыть доступ на потерянном телефоне, завершите его сеанс.|One passkey can sync across devices. End the session on a lost phone to cut off its current access.';
+      link = btn('devices',devices);
+    }
+    switch(s) {
+      case 'home':
+        content = '<h2>'+t('Вход и доступ|Sign-in and access')+'</h2>'+
+          item('key','peach',scenes.keys,state.spare?'2 ключа · основной и запасной|2 passkeys · main and spare':'1 ключ · iCloud|1 passkey · iCloud','keys')+
+          item('shield','mint','Восстановление доступа|Account recovery',ready?'Настроено · '+mail+'|Enabled · '+mail:'Ещё не настроено|Not set up yet',ready?'ready':'setup')+
+          item('screen','lilac',devices,state.phone?'2 сеанса · MacBook и iPhone|2 sessions · MacBook and iPhone':'1 сеанс · MacBook|1 session · MacBook','devices')+
+          act(main(ready?'ready':'setup',ready?'Проверить способы|Review methods':'Настроить восстановление|Set up recovery'),btn('lost',lost));
+        break;
+      case 'profile':
+        title = settings;
+        content = intro('user','Профиль|Profile','Анна Соколова|Anna Sokolova')+
+          item('shield','mint',account,'Ключи, восстановление и устройства|Passkeys, recovery and devices','home')+
+          item('book','lilac','Язык интерфейса|Display language','Для всех ваших устройств|For all your devices')+
+          act(btn('ru',state.en?'Русский':'✓ Русский',state.en?'':'main'),btn('en',state.en?'✓ English':'English',state.en?'main':''))+
+          note('Выбор сохранён в аккаунте.|Your preference is saved to your account.')+act(btn('language','Посмотреть в другой вкладке|View in another tab'));
+        break;
+      case 'keys': case 'pair':
+        title = scenes.keys;
+        content = item('key','peach','iCloud','Основной ключ|Main passkey')+
+          (state.spare?item('key','mint','USB-C','Запасной ключ|Spare passkey')+note('Запасной ключ готов к использованию.|Your spare passkey is ready.'):note('Добавьте второй ключ, прежде чем удалять единственный.|Add another passkey before removing your only one.'))+
+          act(state.spare?main('home','Готово|Done'):main('add','Добавить ключ|Add passkey'),back());
+        break;
+      case 'add':
+        title = scenes.add;
+        content = intro('key',scenes.keys,'Возьмите второй носитель|Use a second provider','Подтвердите вход действующим ключом. В системном окне выберите другой менеджер ключей или физический ключ безопасности.|Verify your current passkey. In the system dialog, select another passkey manager or a hardware security key.')+
+          act(main('pair',ask),cancel('keys'));
+        break;
+      case 'setup':
+        title = reset;
+        content = intro('shield','Два шага|Two steps','Подготовьтесь к потере ключа|Plan for a lost passkey')+
+          item('mail','peach','1. Подтвердите почту|1. Verify your email','На этот адрес придёт первый код.|Your first code will arrive here.')+
+          item('phone','lilac','2. Выберите второй способ|2. Choose a second method','Подойдёт приложение или резервный код.|Use an authenticator app or a backup code.')+
+          act(main('verify','Начать настройку|Start setup'),back());
+        break;
+      case 'verify':
+        content = intro('lock',reset,'Подтвердите, что это вы|Verify it’s you','Чтобы изменить способы восстановления, используйте текущий ключ доступа.|Use your current passkey to change your recovery settings.')+
+          act(main('address',ask),cancel());
+        break;
+      case 'address':
+        title = reset;
+        content = intro('mail','Шаг 1 из 2|Step 1 of 2','Куда отправить код?|Where should we send the code?','Выберите почту, доступную с другого устройства. Для каждого аккаунта нужен свой адрес.|Choose an inbox you can open on another device. Each account needs its own address.')+
+          val(mail)+act(main('confirm','Отправить код|Send code'),cancel());
+        break;
+      case 'confirm':
+        title = reset;
+        content = intro('mail','Шаг 1 из 2|Step 1 of 2','Проверьте почту|Check your email','Введите код из письма для '+mail+'.|Enter the code sent to '+mail+'.')+pin+
+          act(main('factor','Подтвердить адрес|Verify email'),btn('address','Изменить адрес|Edit email'));
+        break;
+      case 'factor':
+        title = reset;
+        content = intro('ok','Шаг 2 из 2|Step 2 of 2','Почта подтверждена|Email verified','Для восстановления нужен ещё один способ. Выберите удобный для вас.|Recovery requires one more method. Choose the one that suits you.')+
+          item('phone','lilac',app,'Код меняется автоматически.|The code changes automatically.','app')+
+          item('code','mint',codes,'Сохраните отдельно от телефона.|Store these away from your phone.','backup');
+        break;
+      case 'app':
+        title = 'Подключить приложение|Connect an authenticator';
+        content = intro('phone','Шаг 2 из 2|Step 2 of 2','Отсканируйте QR-код|Scan the QR code','Откройте приложение-аутентификатор, добавьте аккаунт и введите полученный код.|Open your authenticator, add an account and enter the generated code.')+
+          '<figure class="soy-qr">'+icon('qr')+'<figcaption>'+t('Образец · не сканируется|Demo · not scannable')+'</figcaption></figure>'+pin+
+          act(main('enableApp','Подключить|Connect'),btn('manual','Не могу сканировать|Can’t scan'),back('factor'));
+        break;
+      case 'manual':
+        title = scenes.manual;
+        content = intro('phone',app,'Добавьте аккаунт вручную|Add the account manually','Выберите ручной ввод в приложении и введите ключ настройки. Затем вернитесь и укажите одноразовый код.|Choose manual entry in your app and enter the setup key. Return here and enter your one-time code.')+
+          val('•••• •••• •••• ••••')+pin+act(main('enableApp','Подключить|Connect'),back('app'));
+        break;
+      case 'backup':
+        title = codes;
+        content = intro('code',reset,'Сохраните коды сейчас|Save your codes now','Каждый код работает один раз. Храните их отдельно от телефона. После закрытия увидеть их снова не получится.|Each code works once. Store them away from your phone. They won’t be shown again.')+
+          val('•••• – ••••　 •••• – ••••<br>•••• – ••••　 •••• – ••••')+
+          act(main('enableCodes','Коды сохранены|I’ve saved them'),cancel(ready?'ready':'factor'));
+        break;
+      case 'ready':
+        title = reset;
+        content = intro('shield','Настроено|Enabled','Можно вернуть доступ|Recovery is ready')+
+          item('mail','mint','Почта подтверждена|Email verified',mail)+
+          (state.method==='app'?item('phone','lilac',app,'Подключено|Connected'):'')+
+          (state.method==='codes'||state.extra?item('code','gold',codes,'Сохранены · 4 из 4|Saved · 4 of 4'):'')+
+          act(main('home','Готово|Done'),state.method==='app'&&!state.extra?btn('backup','Подтвердить ключом и получить коды|Verify with passkey to get codes'):'',risk('disable','Отключить|Turn off'));
+        break;
+      case 'disable':
+        title = reset;
+        content = intro('lock',account,'Отключить восстановление?|Turn off recovery?')+
+          note('Старые способы восстановления перестанут работать. Если потеряете все ключи, вернуть доступ самостоятельно не получится.|Your recovery methods will stop working. If you lose every passkey, you won’t be able to recover your account.',true)+
+          act(risk('off','Подтвердить ключом и отключить|Verify and turn off'),cancel('ready'));
+        break;
+      case 'lost':
+        title = lost;
+        content = intro('key','Вход|Sign in','Попробуйте другой ключ|Try another passkey','Проверьте менеджер паролей на другом устройстве или используйте запасной ключ.|Check your password manager on another device or use a spare passkey.')+act(login)+
+          '<br><h2>'+t('Все ключи потеряны?|Lost every passkey?')+'</h2><p>'+t('Укажите почту, которую подтвердили при настройке восстановления.|Use the email you verified during recovery setup.')+'</p>'+val(mail)+
+          act(btn('email','Получить код|Send code'),btn('help','Нет доступа к почте|Can’t access email'));
+        break;
+      case 'email': case 'expired':
+        content = intro('mail','Шаг 1 из 2|Step 1 of 2','Введите код из письма|Enter your email code','Если этот адрес подключён для восстановления, на него придёт код.|If this address is set up for recovery, a code will arrive shortly.')+pin+
+          (s==='expired'?note('Срок действия кода истёк. Запросите новый.|This code has expired. Request another one.',true):'')+
+          act(s==='expired'?main('email','Получить новый код|Get a new code'):main('otp','Продолжить|Continue'),back('lost'));
+        break;
+      case 'invalid':
+        content = intro('lock',reset,'Проверьте код|Check your code')+note('Не удалось подтвердить код. Введите новый код из приложения или попробуйте резервный.|We couldn’t verify this code. Enter a new code from your app or try a backup code.',true)+act(retry('otp'),btn('reserve','Резервный код|Backup code'));
+        break;
+      case 'otp': case 'reserve':
+        content = intro('shield','Шаг 2 из 2|Step 2 of 2',s==='otp'?'Код из приложения|Authenticator code':'Резервный код|Backup code',s==='otp'?'Введите текущий код для Shape of You.|Enter the current code for Shape of You.':'Возьмите один из сохранённых кодов. Использовать его повторно нельзя.|Enter one of your saved codes. It can only be used once.')+
+          (s==='otp'?pin:val('•••• – ••••'))+
+          act(main('replace','Подтвердить|Verify'),btn(s==='otp'?'reserve':'otp',s==='otp'?'Есть резервный код|Use a backup code':'Код из приложения|Use authenticator'),btn('help','Не могу получить код|Can’t get a code'));
+        break;
+      case 'help':
+        content = intro('key',reset,'Проверьте другие устройства|Check your other devices','Поищите ключ в менеджере паролей или на физическом носителе. Если ключей нет, понадобятся почта и код из приложения или резервный код.|Check your password manager and hardware keys. Without a passkey you need email plus an authenticator or backup code.')+
+          note('Поддержка не может пропустить проверку владельца.|Support cannot bypass ownership checks.',true)+act(login,back('lost'));
+        break;
+      case 'replace': case 'cancel':
+        content = intro('key','Проверка пройдена|Verified','Создать новый ключ?|Create a new passkey?','Сохраните его на устройстве, к которому есть доступ только у вас.|Save it on a device that only you can access.')+
+          note(s==='cancel'?'Создание отменено. Старые ключи работают. Можно повторить попытку.|Creation cancelled. Existing passkeys still work. You can try again.':'После создания нового ключа прежние ключи и резервные коды перестанут работать. Мы завершим все сеансы и отключим приложения, включая аутентификатор. Дневник сохранится.|Once created, old passkeys and backup codes will stop working. All sessions will end and apps, including your authenticator, will be disconnected. Your journal will stay intact.',true)+
+          act(s==='cancel'?main('replace','Попробовать снова|Try again'):main('done','Создать и заменить|Create and replace'),cancel(s==='cancel'?'lost':'cancel'));
+        break;
+      case 'done':
+        title = 'Доступ восстановлен|Access restored';
+        content = intro('ok',reset,'Войдите новым ключом|Sign in with your new passkey','На почту отправлено уведомление. После входа заново подключите приложения и настройте второй способ восстановления.|We sent an email notification. After signing in, reconnect your apps and set up a second recovery method again.')+act(login);
+        break;
+      case 'devices': case 'single':
+        content = '<h2>'+t('Активные сеансы|Active sessions')+'</h2>'+
+          item('screen','mint','MacBook · Safari','Этот браузер · сейчас|This browser · now')+
+          (state.phone?item('phone','lilac','iPhone · Safari','Сегодня, 08:42 · завершить сеанс|Today, 08:42 · sign out','one'):note('Сеанс на iPhone завершён.|Signed out on iPhone.'))+
+          act(btn('local','Выйти здесь|Sign out here'),risk('all','Выйти во всех браузерах|Sign out of all browsers'),back());
+        break;
+      case 'local':
+        content = intro('screen',devices,'Выйти из этого браузера?|Sign out of this browser?','Доступ в других браузерах сохранится.|Other browsers will stay signed in.')+
+          act(risk('locked','Выйти|Sign out'),cancel('devices'));
+        break;
+      case 'one': case 'all':
+        content = intro('lock',account,s==='one'?'Выйти на iPhone?|Sign out on iPhone?':'Выйти во всех браузерах?|Sign out of all browsers?',s==='one'?'На этом MacBook дневник останется открыт. На телефоне для нового входа понадобится ключ.|This MacBook stays signed in. A passkey will be needed to sign in on the phone.':'Вы выйдете и на этом устройстве. Для повторного входа понадобится ключ.|This includes your current device. You will need a passkey to sign in again.')+
+          act(risk(s==='one'?'single':'waiting','Подтвердить ключом и выйти|Verify and sign out'),cancel('devices'));
+        break;
+      case 'waiting': case 'error':
+        title = 'Выход из аккаунта|Signing out';
+        content = intro('time',account,s==='waiting'?'Проверяем выход|Checking sign-out':'Нет подтверждения|Sign-out unconfirmed','Дневник скрыт. Пока сервер не ответит, другие браузеры могут оставаться подключёнными.|Your journal is hidden. Other browsers may still be signed in until the server responds.')+
+          (s==='error'?note('Не удалось связаться с сервером. Повторите проверку.|Could not reach the server. Check again.',true):'')+
+          act(s==='waiting'?main('locked','Проверить статус|Check status'):retry('waiting'));
+        break;
+      case 'locked': case 'offline': case 'erased':
+        title = scenes[s];
+        content = intro('lock','Shape of You',s==='offline'?'Не удаётся проверить доступ|Can’t verify access':s==='locked'?'Войдите снова|Sign in again':'Дневник недоступен|Journal unavailable',s==='offline'?'Мы скрыли дневник до восстановления связи. Проверьте интернет и повторите попытку.|Your journal is hidden until we reconnect. Check your connection and try again.':s==='locked'?'В этом браузере вы вышли из аккаунта. Личные данные скрыты.|You have been signed out of this browser. Your private data is hidden.':'Данные удалены. Открытая копия дневника очищена.|Data has been erased. The open journal has been cleared.')+
+          (s==='offline'?act(retry('update')):s==='locked'?act(login,btn('lost',lost)):'');
+        break;
+      case 'draft':
+        title = scenes.draft;
+        content = intro('book','Завтрак|Breakfast','Заменить запись тренера?|Replace the coach’s entry?','Изменения затронут только завтрак. Если запись снова изменится, вы увидите её перед сохранением.|Only breakfast will change. If it changes again, you’ll see it before saving.')+
+          item('food','gold','Сейчас|Current','Овсянка с ягодами|Oats with berries','','380 ккал|380 kcal')+
+          item('book','peach','После замены|After saving','Овсянка с бананом|Oats with banana','','410 ккал|410 kcal')+
+          act(main('saved','Заменить запись|Replace entry'),back('conflict'));
+        break;
+      case 'saved':
+        content = intro('ok','Завтрак|Breakfast','Запись сохранена|Entry saved')+
+          item('food','gold','Овсянка с бананом|Oats with banana','Ваша запись|Your entry','','410 ккал|410 kcal')+
+          item('run','mint','Пробежка|Run','Garmin · 32 мин|Garmin · 32 min','','5,2 км|5.2 km');
+        break;
+      case 'day': case 'update': case 'language': case 'conflict': {
+        const updated = s==='update'||s==='conflict';
+        content = intro('book','Понедельник, 28 декабря|Monday, December 28','Дневник дня|Daily journal')+
+          (s==='language'?note('В другой вкладке выбран русский язык. Настройки применены.|English was selected in another tab. Preferences updated.'):s==='update'?note('Тренер добавил завтрак. Пробежка из Garmin уже в дневнике.|Coach added breakfast. Your Garmin run is in the journal.'):s==='conflict'?note('Завтрак изменился, пока вы его редактировали. Ваш черновик сохранён в этой вкладке.|Breakfast changed while you were editing. Your draft is still in this tab.',true):'')+
+          item('food','gold','Завтрак|Breakfast',updated?'Овсянка с ягодами · Тренер|Oats with berries · Coach':'Добавьте первую запись|No entries yet','',updated?'380 ккал|380 kcal':'—')+
+          (s==='conflict'?item('book','peach','Ваш черновик|Your draft','Овсянка с бананом|Oats with banana','','410 ккал|410 kcal'):'')+
+          item('run','mint','Пробежка|Run',updated?'Garmin · 32 мин|Garmin · 32 min':'Ожидаем синхронизацию|Waiting for sync','',updated?'5,2 км|5.2 km':'—')+
+          (s==='conflict'?act(main('draft','Сравнить и заменить|Review and replace'),risk('update','Отбросить черновик|Discard draft')):act(btn('devices',devices),btn('profile',settings)));
+        tip = 'Обновления · демо|Updates · demo';
+        body = 'Выберите событие на другом устройстве.|Choose an event on another device.';
+        link = act(main('update','Новые записи|New entries'),btn('conflict','Конфликт правок|Edit conflict'),btn('flip','Смена языка|Language change'),btn('offline','Обрыв связи|Connection lost'),btn('locked','Выход|Sign-out'),btn('erased','Удаление данных|Data erasure'));
+        break;
+      }
+    }
+    el('main').innerHTML = '<h1>'+t(title)+'</h1><div class="soy-layout"><article>'+content+'</article><aside><img src="../../app/assets/illustrations/track.webp" alt=""><div class="soy-tip"><h2>'+t(tip)+'</h2><p>'+t(body)+'</p>'+(link?(journal?link:act(link)):'')+'</div></aside></div>';
+  };
+  function go(action, direct=false) {
+    let target = action;
+    if(action==='ru'||action==='en'){ state.en=action==='en';target='profile'; }
+    if(action==='flip'){state.en=!state.en;target='language';}
+    if(action==='pair') state.spare=true;
+    if(direct && action==='home'){state.spare=false;state.protected=false;state.extra=false;}
+    if(direct && action==='ready'){state.method='app';state.extra=false;}
+    if(action==='enableApp'||action==='enableCodes'){
+      if(action==='enableCodes'&&state.protected) state.extra=true;
+      else state.method=action==='enableApp'?'app':'codes';
+      target='ready';
+    }
+    if(['ready','disable'].includes(target)) state.protected=true;
+    if(action==='off'||action==='done'||(direct&&['setup','factor','app','manual','backup','address','verify','confirm'].includes(action))){
+      state.protected=false; state.extra=false; state.method='app';
+      if(action==='off') target='home';
+      if(action==='done') state.spare=false;
+    }
+    if(action==='single'||action==='done'||(action==='locked'&&state.scene==='waiting')) state.phone=false;
+    if(action==='one'||(direct&&['home','devices'].includes(action))) state.phone=true;
+    if(Object.hasOwn(scenes,target)) state.scene=target;
+    render();
+    window.openai?.setWidgetState?.({modelContent:{screen:state.scene,language:root.lang,theme:root.dataset.mode},privateContent:{...state}})?.catch(()=>{});
+  }
+  function restore(snapshot){
+    const saved=snapshot?.privateContent;
+    if(saved && Object.hasOwn(scenes,saved.scene)){
+      for(const key of Object.keys(state)) if(typeof saved[key]==='boolean'&&typeof state[key]==='boolean') state[key]=saved[key];
+      state.scene=saved.scene;
+      state.method=saved.method==='codes'?'codes':'app';
+    }
+    render();
+  }
+  el('#soy-scene').addEventListener('change',event=>go(event.target.value,true));
+  root.addEventListener('click',event=>{
+    const b=event.target.closest('button');
+    if(!b) return;
+    if(b.id==='soy-mode') {state.dark=!state.dark;go(state.scene);}
+    else if(b.id==='soy-lang') {state.en=!state.en;go(state.scene);}
+    else if(b.dataset.go) {
+      go(b.dataset.go);
+      if(root.getBoundingClientRect().top<0) root.scrollIntoView({block:'start'});
+    }
+  });
+  restore(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals',event=>{
+    if(event.detail?.globals?.widgetState) restore(event.detail.globals.widgetState);
+  });
+  if(globalThis.Tweak){
+    const tweak=new Tweak({container:root,onChange:render});
+    tweak.addSlider(design,'radius',{label:'Скругление',min:8,max:36,unit:'px'});
+    tweak.addSlider(design,'space',{label:'Поля',min:16,max:34,unit:'px'});
+  }
+})();
+</script>
+</body>
+</html>

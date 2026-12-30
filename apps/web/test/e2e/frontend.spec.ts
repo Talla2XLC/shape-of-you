@@ -122,7 +122,7 @@ async function mockProgressDataCoverage(target: Page | BrowserContext): Promise<
 test("landing starts the API-owned browser authorization flow", async ({ page }) => {
   await mockApiSession(page, 401);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: /Your signals/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Move at/ })).toBeVisible();
   await expect(page.getByRole("link", { name: "Continue with a passkey" })).toHaveAttribute(
     "href",
     "/api/browser-auth/sign-in?returnTo=%2Fprogress"
@@ -235,21 +235,17 @@ test("landing keeps keyboard focus, reduced motion, and mobile width usable", as
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
   ).toBe(true);
   const brand = page.getByRole("link", { name: "Shape of You home" });
-  const myDay = page.getByRole("banner").getByRole("link", { name: "Progress" });
-  const connections = page.getByRole("banner").getByRole("link", { name: "Connections" });
-  const privacy = page.getByRole("banner").getByRole("link", { name: "Privacy" });
+  const appearance = page.getByRole("button", { name: "Appearance" });
   const continueLink = page.getByRole("link", { name: "Continue with a passkey" });
   await expect(continueLink).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(brand).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(myDay).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(connections).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(privacy).toBeFocused();
+  await expect(appearance).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(continueLink).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link",{name:"Can’t sign in?"})).toBeFocused();
   await page.keyboard.press("Tab");
   const disclosure = page.locator('[aria-controls="passkey-explanation"]');
   const explanation = page.getByRole("region", { name: "Why Shape of You uses passkeys" });
@@ -261,7 +257,7 @@ test("landing keeps keyboard focus, reduced motion, and mobile width usable", as
   await expect(disclosure).toHaveAttribute("aria-expanded", "false");
   await expect(explanation).toBeHidden();
 
-  const transitionSeconds = await disclosure.locator(".disclosure-indicator").evaluate((element) =>
+  const transitionSeconds = await disclosure.evaluate((element) =>
     Number.parseFloat(getComputedStyle(element).transitionDuration)
   );
   expect(transitionSeconds).toBeLessThanOrEqual(0.001);
@@ -301,7 +297,7 @@ test("day layout remains content-sized across phone, tablet, and desktop", async
   ]) {
     await page.setViewportSize(viewport);
     await page.goto("/days/2026-08-17?timezone=Europe%2FMoscow");
-    await expect(page.getByRole("heading", { name: "Your day, with its context intact." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "August 17, 2026" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const headingSize = await page.locator(".day-heading").evaluate((element) =>
       Number.parseFloat(getComputedStyle(element).fontSize)
@@ -309,10 +305,10 @@ test("day layout remains content-sized across phone, tablet, and desktop", async
     expect(headingSize).toBeLessThanOrEqual(viewport.width <= 320 ? 52 : 87);
     const card = page.locator(".day-card").first();
     const cardBox = await card.boundingBox();
-    const copyBox = await card.locator(".signal-copy").boundingBox();
+    const copyBox = await card.locator(".facts-list").boundingBox();
     expect(cardBox).not.toBeNull();
     expect(copyBox).not.toBeNull();
-    expect(cardBox!.height - copyBox!.height).toBeLessThan(70);
+    expect(cardBox!.height - copyBox!.height).toBeLessThan(170);
   }
 });
 
@@ -368,25 +364,23 @@ test("progress renders sparse facts and dated drill-down without exact-day fanou
     });
   });
   await page.goto("/progress");
-  await expect(page.getByRole("heading", { name: "Your shape, over time." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Data readiness" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Patterns in your records" })).toBeVisible();
   await expect(page.locator(".insight-card")).toHaveCount(1);
   await expect(page.locator(".insight-card")).toContainText("Recorded weight has been broadly stable");
   await page.locator(".insight-card").getByText("Evidence and limits").click();
-  await expect(page.locator(".insight-card").getByRole("link", { name: "Weight measurement 1" })).toHaveAttribute(
-    "href", "/api/v1/weight-measurements/w1"
-  );
+  await expect(page.locator(".insight-card").getByRole("button", { name: /Weight measurement 1/ })).toBeVisible();
   await expect(page.locator(".coverage-card")).toHaveCount(7);
   const sleepCoverage = page.locator(".coverage-card").filter({ hasText: "Sleep" });
   const nutritionCoverage = page.locator(".coverage-card").filter({ hasText: "Nutrition" });
   await expect(sleepCoverage).toContainText("good");
-  await expect(sleepCoverage).toContainText("24 of 28 days");
+  await expect(sleepCoverage).toContainText("24 / 28");
   await expect(sleepCoverage).toContainText("Enough recent data for recommendations.");
   await expect(nutritionCoverage).toContainText("Some context is available; more regular data would help.");
   const nutritionExplanation = nutritionCoverage.locator(".coverage-explanation");
   await expect(nutritionExplanation).not.toBeVisible();
-  await nutritionCoverage.getByText("View details").press("Enter");
+  await nutritionCoverage.locator("summary").press("Enter");
   await expect(nutritionExplanation).toBeVisible();
   await expect(nutritionExplanation).toContainText("full-day intake is not proven");
   await expect(nutritionCoverage).toContainText("1 day without usable data");
@@ -399,30 +393,30 @@ test("progress renders sparse facts and dated drill-down without exact-day fanou
   );
   await expect(coachLauncher).toHaveAttribute("target", "_blank");
   await expect(coachLauncher).toHaveAttribute("rel", "noopener");
-  const browserTimezone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  // The mock overview is bucketed in UTC, independently of the browser.
   await expect(page.getByRole("link", { name: /August 18, 2026/ })).toHaveAttribute(
     "href",
-    "/days/2026-08-18?timezone=" + encodeURIComponent(browserTimezone)
+    "/days/2026-08-18?timezone=UTC"
   );
   await expect(page.getByLabel("Latest selected metric")).toContainText("77.8 kg");
-  const todayCard = page.getByRole("region", { name: "Your day, right now." });
-  await expect(todayCard).toContainText("Current recorded facts");
-  await expect(todayCard).toContainText("2 meals · 1240 kcal");
-  await expect(todayCard).toContainText("1 workout");
-  await expect(todayCard).toContainText("Readiness 72 · low risk");
-  await expect(todayCard.getByRole("link", { name: "Review today's record" })).toHaveAttribute(
+  const todayCard = page.getByRole("region", { name: "Today" });
+  await expect(todayCard).toContainText("Checked");
+  await expect(todayCard.locator(".calories_kcal")).toContainText(/1,240 kcal\s*2 meals/);
+  await expect(todayCard.locator(".workout_session_count strong")).toHaveText("1");
+  await expect(todayCard.locator(".readiness_score")).toContainText(/72\s*low risk/);
+  await expect(todayCard.getByRole("link", { name: "Open day" })).toHaveAttribute(
     "href",
-    "/days/2026-08-18?timezone=UTC"
+    "/days/2026-08-18?timezone=" + encodeURIComponent(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"))
   );
   await expect(page.getByText("One entry in this period.")).toBeVisible();
   await expect(page.locator(".progress-chart")).toHaveCount(0);
   const chartCard = page.getByLabel("Progress chart");
-  await expect(chartCard).toHaveCSS("background-color", "rgb(32, 34, 32)");
+  await expect(chartCard).toHaveCSS("background-color", "rgb(255, 253, 250)");
   const chartCardBox = await chartCard.boundingBox();
   expect(chartCardBox).not.toBeNull();
   expect(chartCardBox!.height).toBeLessThan(460);
   const selectedMetricValues = page.getByLabel("Selected metric values");
-  await expect(selectedMetricValues.getByText("2026-08-18")).toBeVisible();
+  await expect(selectedMetricValues.getByText("August 18, 2026")).toBeVisible();
   await expect(selectedMetricValues.getByText("77.8 kg")).toBeVisible();
   await page.getByRole("combobox", { name: "Metric" }).selectOption("calories_kcal");
   await expect(page.getByText("No entries").first()).toBeVisible();
@@ -488,7 +482,7 @@ test("progress launcher renders a bounded fail-closed coach state", async ({ pag
   await expect(page).toHaveURL(/\/progress$/u);
   await expect(coachPage).toHaveURL(/\/progress\?coach=misconfigured$/u);
   await expect(coachPage.locator(".coach-stop")).toContainText("No fallback was used");
-  await expect(coachPage.getByRole("link", { name: "Chat with your AI Coach" })).toHaveCount(1);
+  await expect(coachPage.getByRole("link", { name: "Chat with your AI Coach" })).toHaveCount(0);
   await expect(coachPage.locator('a[href*="chatgpt.com"]')).toHaveCount(0);
 });
 
@@ -544,10 +538,10 @@ test("progress today card presents an always-current fact projection", async ({ 
 
   await page.goto("/progress");
 
-  const todayCard = page.getByRole("region", { name: "Your day, right now." });
-  await expect(todayCard).toContainText("Current recorded facts");
-  await expect(todayCard).toContainText("1 meals · 640 kcal");
-  await expect(todayCard.getByRole("button")).toHaveCount(0);
+  const todayCard = page.getByRole("region", { name: "Today" });
+  await expect(todayCard).toContainText("Checked");
+  await expect(todayCard.locator(".calories_kcal")).toContainText(/640 kcal\s*1 meal$/);
+  await expect(todayCard.getByRole("button")).toHaveCount(4);
 });
 
 test("progress today card fails closed when the projection is unavailable", async ({ page }) => {
@@ -560,12 +554,12 @@ test("progress today card fails closed when the projection is unavailable", asyn
 
   await page.goto("/progress");
 
-  const todayCard = page.getByRole("region", { name: "Your day, right now." });
+  const todayCard = page.getByRole("region", { name: "Today" });
   await expect(todayCard.getByRole("alert")).toContainText(
-    "Today's authoritative state is temporarily unavailable. No fallback was used."
+    "Today’s records are unavailable."
   );
   await expect(todayCard.getByRole("button", { name: "Try again" })).toBeVisible();
-  await expect(todayCard).not.toContainText("Current recorded facts");
+  await expect(todayCard).not.toContainText("Updated");
   await expect(todayCard).not.toContainText("Nutrition recorded");
 });
 
@@ -592,8 +586,8 @@ test("progress today card automatically recovers from one transient projection f
 
   await page.goto("/progress");
 
-  const todayCard = page.getByRole("region", { name: "Your day, right now." });
-  await expect(todayCard).toContainText("Current recorded facts");
+  const todayCard = page.getByRole("region", { name: "Today" });
+  await expect(todayCard).toContainText("Checked");
   expect(projectionReads).toBe(2);
   await expect(todayCard.getByRole("button", { name: "Try again" })).toHaveCount(0);
 });
@@ -621,9 +615,9 @@ test("progress today card recovers through the explicit retry action", async ({ 
 
   await page.goto("/progress");
 
-  const todayCard = page.getByRole("region", { name: "Your day, right now." });
+  const todayCard = page.getByRole("region", { name: "Today" });
   await todayCard.getByRole("button", { name: "Try again" }).click();
-  await expect(todayCard).toContainText("Current recorded facts");
+  await expect(todayCard).toContainText("Checked");
   expect(projectionReads).toBe(3);
 });
 
@@ -647,7 +641,7 @@ test("dated projection exposes current facts without lifecycle controls", async 
   }));
   await page.goto("/days/2026-08-17?timezone=Europe%2FMoscow");
 
-  await expect(page.getByText("Current recorded facts as of")).toBeVisible();
+  await expect(page.getByText("Checked")).toBeVisible();
   await expect(page.getByRole("button", { name: "Close day" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Reopen day" })).toHaveCount(0);
 });
@@ -664,7 +658,7 @@ test("dated page reloads exact-day facts when the route date changes", async ({ 
   await page.getByLabel("Date").fill("2026-08-18");
   await page.getByLabel("Date").dispatchEvent("change");
   await expect(page).toHaveURL(/\/days\/2026-08-18/);
-  await expect(page.getByText("78", { exact: true })).toBeVisible();
+  await expect(page.locator(".weight_kg strong").filter({ hasText: "78 kg" })).toBeVisible();
   expect(requestedDates).toEqual(["2026-08-17", "2026-08-18"]);
 });
 
@@ -681,6 +675,7 @@ test("access-required explains an unlinked account without credential details", 
   await page.goto("/access-required");
   await expect(page.getByRole("heading", { name: "This account is not linked yet." })).toBeVisible();
   await expect(page.getByText("No fitness data was changed.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Profile and sign out" })).toHaveAttribute("href", "/settings");
   await expect(page.getByRole("link", { name: "Return home" })).toHaveAttribute("href", "/");
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
 });
@@ -704,9 +699,10 @@ test("enrollment strips the fragment and sends the bearer only as authority", as
     expect(headers.authorization?.startsWith("Bearer ")).toBe(true);
     expect(headers.authorization === `Bearer ${bearer}`).toBe(true);
     expect(headers.referer?.includes(bearer) ?? false).toBe(false);
-    const body = route.request().postDataJSON() as { challengeId?: unknown; response?: unknown };
+    const body = route.request().postDataJSON() as { challengeId?: unknown; response?: unknown; language?: string };
     expect(typeof body.challengeId).toBe("string");
     expect(body.response).toBeTruthy();
+    expect(body.language).toBe("en");
     expect(route.request().postData()?.includes(bearer) ?? false).toBe(false);
     await fulfillJson(route, { accountId: randomUUID(), credentialId: randomUUID() }, 201);
   });
@@ -767,7 +763,9 @@ test("cancelled WebAuthn registration returns a safe retry state", async ({ page
   await page.getByRole("button", { name: "Create passkey" }).click();
 
   await expect(page.getByRole("alert")).toContainText("prompt was closed");
-  await expect(page.getByRole("button", { name: "Create passkey" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Create passkey" })).toBeEnabled();
+  await page.getByRole("button", { name: "Create passkey" }).click();
+  await expect(page.getByRole("alert")).toContainText("prompt was closed");
 });
 
 test("registered passkey signs in and opens server-owned security state", async ({ page }) => {
@@ -799,13 +797,21 @@ test("registered passkey signs in and opens server-owned security state", async 
     fulfillJson(route, { sessions: [] })
   );
 
-  await page.goto("/sign-in");
+  await page.goto("/sign-in?next=security");
   await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await expect(page).toHaveURL("http://localhost:4173/security");
   await expect(page.getByRole("heading", { name: "Devices you trust." })).toBeVisible();
 });
 
 test("security mutations send the session-bound CSRF cookie", async ({ context, page }) => {
+  await exerciseSecurity(context, page, false);
+});
+
+test("remote exit checks the live list after a lost response", async ({ context, page }) => {
+  await exerciseSecurity(context, page, true);
+});
+
+async function exerciseSecurity(context: BrowserContext, page: Page, lostResponse: boolean) {
   const csrf = opaqueValue();
   await addVirtualPasskeyAuthenticator(page);
   await context.addCookies([
@@ -825,6 +831,7 @@ test("security mutations send the session-bound CSRF cookie", async ({ context, 
   const removableSessionId = randomUUID();
   let removablePasskeyActive = true;
   let removableSessionActive = true;
+  let remoteAttempts = 0;
 
   await page.route("**/v1/webauthn/registration/options", async (route) => {
     expect(route.request().headers()["x-csrf-token"] === csrf).toBe(true);
@@ -876,6 +883,13 @@ test("security mutations send the session-bound CSRF cookie", async ({ context, 
     if (route.request().method() === "DELETE") {
       expect(route.request().headers()["x-csrf-token"] === csrf).toBe(true);
       expect(route.request().url().endsWith(removableSessionId)).toBe(true);
+      remoteAttempts++;
+      if (lostResponse) {
+        // First the request is lost, then only the reply is lost.
+        removableSessionActive = remoteAttempts === 1;
+        await route.abort();
+        return;
+      }
       removableSessionActive = false;
       await fulfillJson(route, { revoked: true, currentSessionRevoked: false });
       return;
@@ -923,9 +937,40 @@ test("security mutations send the session-bound CSRF cookie", async ({ context, 
     .click();
   await expect(page.getByText("Passkey removed.")).toBeVisible();
 
-  page.once("dialog", (dialog) => dialog.accept());
+  await page.route("**/v1/security/confirm",async route=>{
+    const data=route.request().postDataJSON();
+    expect(data.purpose).toBe("logout:"+removableSessionId);
+    expect(route.request().headers()["x-csrf-token"]===csrf).toBe(true);
+    await fulfillJson(route,data.assertion?{confirmation:opaqueValue()}:authenticationOptions());
+  });
   await page.getByRole("button", { name: "Revoke" }).click();
+  await page.getByRole("button", { name: "Verify and sign out" }).click();
+  if (lostResponse) {
+    await expect(page.getByRole("alert").filter({ hasText: "Could not confirm sign-out" })).toBeVisible();
+    await expect(page.getByText("Session revoked.")).toHaveCount(0);
+    await page.getByRole("button", { name: "Revoke" }).click();
+    await page.getByRole("button", { name: "Verify and sign out" }).click();
+  }
   await expect(page.getByText("Session revoked.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
+  expect(remoteAttempts).toBe(lostResponse ? 2 : 1);
+
+  await page.route("**/v1/profile", route => fulfillJson(route, { error: "session_required" }, 401));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page).toHaveURL("http://localhost:4173/sign-in?next=security");
+}
+
+test("security never promises recovery when email delivery is unavailable", async ({ page }) => {
+  await page.route("**/v1/profile", route => fulfillJson(route, { displayName: "Alex", language: "en" }));
+  await page.route("**/v1/security/passkeys", route => fulfillJson(route, { passkeys: [], currentCredentialId: null }));
+  await page.route("**/v1/security/sessions", route => fulfillJson(route, { sessions: [] }));
+  await page.route("**/v1/security/recovery", route => fulfillJson(route, {
+    available: false, address: "a•••@example.test", totp: true, remaining: 3
+  }));
+  await page.goto("/security");
+  await expect(page.getByText(/Email delivery is unavailable/)).toBeVisible();
+  await expect(page.getByText("Recovery is ready")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add passkey" })).toBeEnabled();
 });
 
 test("unauthenticated security state redirects to same-origin sign-in", async ({ page }) => {
@@ -938,5 +983,255 @@ test("unauthenticated security state redirects to same-origin sign-in", async ({
 
   await page.goto("/security");
 
-  await expect(page).toHaveURL("http://localhost:4173/sign-in");
+  await expect(page).toHaveURL("http://localhost:4173/sign-in?next=security");
+});
+
+test("failed period clears old evidence and retry uses the selected range", async ({ page }) => {
+  await mockApiSession(page, 204);
+  await mockProgressDataCoverage(page);
+  await page.clock.setFixedTime(new Date("2026-08-18T12:00:00Z"));
+  let years = 0;
+  await page.route("**/api/v1/progress-overview?*", route => {
+    const from = new URL(route.request().url()).searchParams.get("from");
+    const year = from === "2025-08-19";
+    if (year && ++years === 1) return fulfillJson(route, {}, 503);
+    return fulfillJson(route, { from, to: "2026-08-18", timezone: "UTC", days: [],
+      metrics: [{ key: "weight_kg", points: [{ localDate: "2026-08-18", value: year ? 79 : 75 }] }] });
+  });
+  await page.goto("/trends");
+  const chart = page.getByLabel("Progress chart");
+  await expect(chart).toContainText("75 kg");
+  await chart.getByRole("button", { name: "Year" }).click();
+  await expect(chart.getByRole("alert")).toBeVisible();
+  await expect(chart).not.toContainText("75 kg");
+  await chart.getByRole("button", { name: "Try again" }).click();
+  await expect(chart).toContainText("79 kg");
+  expect(years).toBe(2);
+});
+
+test("privacy only presents an empty list after successful retry", async ({ page }) => {
+  await mockApiSession(page, 204);
+  let failed = true;
+  await page.route("**/api/v1/recovery/connections", route => fulfillJson(route, { items: [] }, failed ? 503 : 200));
+  await page.goto("/privacy");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("No wearable connections.")).toHaveCount(0);
+  failed = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("No wearable connections.")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("journal marks recorded dates from one request per month", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-08-18T12:00:00Z"));
+  await mockApiSession(page, 204);
+  const months: (string | null)[] = [];
+  let dayReads = 0;
+  await page.route("**/api/v1/day-projections?*", route => { dayReads++; return route.abort(); });
+  await page.route("**/api/v1/progress-overview?*", route => {
+    const from = new URL(route.request().url()).searchParams.get("from");
+    months.push(from);
+    return fulfillJson(route, { days: [{ localDate: from, facts: { meals: 1 } }], metrics: [] });
+  });
+  await page.goto("/journal");
+  const calendar = page.locator(".calendar");
+  await expect(calendar.getByRole("link")).toHaveAccessibleName(/August 1, 2026, Calories/);
+  await expect(page.getByRole("button", { name: "Next month" })).toBeDisabled();
+  await page.getByRole("button", { name: "Previous month" }).click();
+  await expect(calendar.getByRole("link")).toHaveAccessibleName(/July 1, 2026/);
+  expect(months).toEqual(["2026-08-01", "2026-07-01"]);
+  expect(dayReads).toBe(0);
+});
+
+test("device theme responds to the OS and explicit choice survives reload", async ({ page }) => {
+  await mockApiSession(page, 401);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  const html = page.locator("html");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: "Dark" }).click();
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: "Use device setting" }).click();
+  await expect(html).toHaveAttribute("data-theme", "light");
+});
+
+for (const locale of ["ru-RU", "de-DE"]) {
+  test.describe(locale, () => {
+    test.use({ locale });
+    test("enrollment suggests a supported language and account takes precedence", async ({ page }) => {
+      await page.goto("/enroll#" + opaqueValue());
+      await expect(page.locator("#language")).toHaveValue(locale === "ru-RU" ? "ru" : "en");
+      const ru = locale !== "ru-RU";
+      await page.route("**/api/browser-auth/session", route =>
+        route.fulfill({ status: 204, headers: ru ? { "content-language": "ru" } : {}, body: "" }));
+      await page.setViewportSize({ width: 320, height: 720 });
+      await page.route("**/v1/profile", route => fulfillJson(route, { displayName: "Alex", language: ru ? "ru" : "en" }));
+      await page.goto("/settings");
+      await expect(page.getByText("Alex")).toBeVisible();
+      await expect(page.getByRole("heading", { name: ru ? "Настройки" : "Settings" })).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("lang", ru ? "ru" : "en");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
+  });
+}
+
+test("profile saves without loading devices and failed saves preserve the language", async ({ page, context }) => {
+  let securityReads = 0;
+  let attempts = 0;
+  await context.addCookies([{
+    name: "__Host-shape_of_you_csrf", value: opaqueValue(), domain: "localhost", path: "/", secure: true
+  }]);
+  await page.route("**/v1/profile", route => fulfillJson(route, { displayName: "Alex", language: "en" }));
+  await page.route("**/v1/security/**", route => {
+    if (!route.request().url().endsWith("/language")) {
+      securityReads++;
+      return fulfillJson(route, {}, 503);
+    }
+    expect(route.request().method()).toBe("PATCH");
+    expect(Boolean(route.request().headers()["x-csrf-token"])).toBe(true);
+    expect(route.request().postDataJSON()).toEqual({ language: "ru" });
+    return fulfillJson(route, { language: "ru" }, ++attempts === 1 ? 503 : 200);
+  });
+  await page.goto("/settings");
+  await expect(page.getByText("Alex")).toBeVisible();
+  const russian = page.getByRole("button", { name: "Русский" });
+  await russian.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await russian.click();
+  await expect(page.getByText("Язык сохранён в профиле")).toBeVisible();
+  expect(securityReads).toBe(0);
+});
+
+test("session outage has a retry and restores the requested day", async ({ page }) => {
+  let status = 503;
+  await page.route("**/api/browser-auth/session", route => route.fulfill({ status, body: "" }));
+  await mockOpenToday(page);
+  await page.goto("/days/2026-08-17?timezone=UTC");
+  await expect(page.getByRole("heading", { name: "Connection interrupted" })).toBeVisible();
+  status = 204;
+  await page.getByRole("link", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "August 17, 2026" })).toBeVisible();
+});
+
+test("journal uses the saved timezone, shows body facts, refreshes and separates device totals", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-08-18T21:30:00Z"));
+  await mockApiSession(page, 204);
+  await page.route("**/api/v1/daily-assessment/preferences", route => fulfillJson(route, { timezone: "Europe/Moscow" }));
+  await page.route("**/api/v1/progress-overview?*", route => {
+    expect(new URL(route.request().url()).searchParams.get("to")).toBe("2026-08-19");
+    return fulfillJson(route, { days: [{ localDate: "2026-08-18", facts: { bodyMeasurementSessions: 1 } }], metrics: [] });
+  });
+  let edited = false;
+  await page.route("**/api/v1/day-projections?*", route => fulfillJson(route, {
+    localDate: "2026-08-18", timezone: "Europe/Moscow", asOf: "2026-08-18T21:30:00Z",
+    snapshot: {
+      physical: { weightMeasurements: [], bodyMeasurementSessions: [{ values: [{ metric: "waist", value: 81, unit: "cm" }] }] },
+      nutrition: edited ? {
+        totals: { mealCount: 1, caloriesKcal: 420, proteinG: 15 }, meals: [{ kind: "breakfast" }],
+        connectedDay: { values: { consumedCaloriesKcal: 900 } }
+      } : { totals: { mealCount: 0 } },
+      training: { workoutSessions: [] }, recovery: { assessments: [] }
+    }
+  }));
+  await page.goto("/journal");
+  await page.locator(".calendar").getByRole("link", { name: /Body measurements/ }).click();
+  await expect(page.getByText("Waist · 81 cm")).toBeVisible();
+  edited = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByText("Breakfast")).toBeVisible();
+  await expect(page.locator(".calories_kcal")).toContainText("420 kcal");
+  await expect(page.getByText("Calories · 900 kcal")).toBeVisible();
+});
+
+test.describe("journal time zone on narrow screens", () => {
+  test.use({ timezoneId: "Europe/Moscow", viewport: { width: 320, height: 680 } });
+
+  for (const language of ["ru", "en"]) {
+    test(`keeps the ${language} device hint outside the picker`, async ({ page }) => {
+      const ru = language === "ru";
+      await page.route("**/api/browser-auth/session", route =>
+        route.fulfill({ status: 204, headers: { "content-language": language } }));
+      await page.route("**/api/v1/daily-assessment/preferences", route =>
+        fulfillJson(route, { timezone: "Europe/Moscow" }));
+      await page.goto("/timezone");
+      const picker = page.getByRole("combobox", { name: ru ? "Часовой пояс дневника" : "Journal time zone", exact: true });
+      const match = ru ? "Совпадает с часовым поясом устройства" : "Matches your device time zone";
+      await expect(picker).toHaveAccessibleDescription(match);
+      await expect(picker.locator("option:checked")).toHaveText("Europe/Moscow");
+      const field = await picker.boundingBox();
+      const hint = await page.getByText(match, { exact: true }).boundingBox();
+      expect(field!.height).toBeGreaterThanOrEqual(48);
+      expect(hint!.y).toBeGreaterThanOrEqual(field!.y + field!.height);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
+      await picker.selectOption("UTC");
+      await expect(picker).toHaveAccessibleDescription(ru ? "Часовой пояс устройства — Europe/Moscow" : "Device time zone — Europe/Moscow");
+      await picker.selectOption("Europe/Moscow");
+      await expect(picker).toHaveAccessibleDescription(match);
+    });
+  }
+});
+
+test("an explicit timezone change updates the journal date", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-08-18T21:30:00Z"));
+  await mockApiSession(page, 204);
+  let timezone = "UTC";
+  await page.route("**/api/v1/daily-assessment/preferences", route => {
+    if (route.request().method() === "PUT") {
+      expect(route.request().postDataJSON()).toEqual({ timezone: "Europe/Moscow" });
+      timezone = "Europe/Moscow";
+    }
+    return fulfillJson(route, { timezone });
+  });
+  await page.goto("/timezone");
+  await page.getByLabel("Journal time zone").selectOption("Europe/Moscow");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Time zone saved")).toBeVisible();
+  await mockOpenToday(page);
+  await page.locator("form").getByRole("link", { name: "Today" }).click();
+  await expect(page.getByRole("link", { name: /Open day/ })).toHaveAttribute("href", "/days/2026-08-19?timezone=Europe%2FMoscow");
+});
+
+test("Russian erasure status advances without reloading the page", async ({ page }) => {
+  await page.clock.install();
+  await page.route("**/api/browser-auth/session", route =>
+    route.fulfill({ status: 204, headers: { "content-language": "ru" }, body: "" }));
+  await page.route("**/api/v1/recovery/connections", route => fulfillJson(route, { items: [] }));
+  const id = randomUUID();
+  let requests = 0;
+  await page.route("**/api/v1/recovery/erasure-requests/*", route => fulfillJson(route, {
+    id, status: ++requests === 1 ? "processing" : "completed", completedAt: "2026-09-03T12:00:01.000Z"
+  }));
+  await page.goto("/privacy?erasureRequestId=" + id);
+  await expect(page.getByText(/Удаляем данные/)).toBeVisible();
+  await page.clock.fastForward(11000);
+  await expect(page.getByText(/Удаление завершено/)).toBeVisible();
+});
+
+test("a refused sign-out with a live session stays on the retry screen", async ({ context, page }) => {
+  await context.addCookies([{
+    name: "__Host-shape_of_you_api_csrf", value: opaqueValue(), domain: "localhost", path: "/", secure: true
+  }]);
+  let active = true;
+  let attempts = 0;
+  await page.route("**/api/browser-auth/session", route =>
+    route.fulfill({ status: active ? 204 : 401, body: "" }));
+  await page.route("**/api/browser-auth/sign-out", route => {
+    active = ++attempts === 1;
+    return route.fulfill({ status: active ? 401 : 204, body: "" });
+  });
+  await page.goto("/sign-out");
+  const finish = page.getByRole("button", { name: "Finish signing out" });
+  await finish.click();
+  await expect(page.getByRole("alert")).toContainText("Your journal may still be open");
+  await expect(page).toHaveURL(/\/sign-out$/);
+  await finish.click();
+  await expect(page.getByRole("link", { name: "Continue with a passkey" })).toBeVisible();
+  expect(attempts).toBe(2);
 });

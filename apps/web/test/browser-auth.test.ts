@@ -7,6 +7,29 @@ import {
 } from "../app/lib/browser-auth";
 
 describe("browser authorization adapter", () => {
+  it("confirms local sign-out and reports ambiguous responses", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const auth = createBrowserAuth(fetcher);
+    await auth.signOut("test-value");
+    expect(fetcher).toHaveBeenCalledWith("/api/browser-auth/sign-out", expect.objectContaining({
+      method: "POST", credentials: "same-origin", headers: { "x-csrf-token": "test-value" }
+    }));
+    await expect(auth.signOut("test-value")).rejects.toBeInstanceOf(BrowserSessionProbeError);
+  });
+
+  it.each([204, 401, 503])("checks session status %i after a refused sign-out", async status => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status }));
+    const attempt = createBrowserAuth(fetcher).signOut("test-value");
+    if (status === 401) await expect(attempt).resolves.toBeUndefined();
+    else await expect(attempt).rejects.toBeInstanceOf(BrowserSessionProbeError);
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/browser-auth/session",
+      expect.objectContaining({ cache: "no-store", credentials: "same-origin" }));
+  });
+
   it("reports only 204 or 401 as session presence", async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 204 }))

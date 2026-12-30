@@ -1,14 +1,7 @@
-/** Metric identifiers published by the initial progress read model. */
-export type ProgressMetricKey = "weight_kg" | "calories_kcal" | "protein_g" | "workout_session_count" | "readiness_score";
-
-/** Browser-facing shape of the bounded sparse progress response. */
-export interface ProgressOverview {
-  readonly from: string;
-  readonly to: string;
-  readonly timezone: string;
-  readonly metrics: readonly { readonly key: ProgressMetricKey; readonly label: string; readonly unit: string; readonly points: readonly { readonly localDate: string; readonly value: number }[] }[];
-  readonly days: readonly { readonly localDate: string; readonly facts: Readonly<Record<string, number>> }[];
-}
+import { journalRequest } from "./session-scope";
+import { evidenceLabels, type Language } from "./locale";
+import type { ProgressOverview } from "../../../../packages/contracts/src/progress-overview";
+export type { ProgressMetricKey, ProgressOverview } from "../../../../packages/contracts/src/progress-overview";
 
 export type ProgressDataDirectionKey = "sleep" | "hrv" | "resting_heart_rate" | "body_battery" | "training" | "weight" | "nutrition";
 export type ProgressDataReadinessStatus = "sparse" | "partial" | "good";
@@ -64,22 +57,34 @@ export interface PersonalInsightsResult {
 }
 
 /** Names the owner facts used in an insight without interpreting its evidence. */
-export function insightSources(insight: PersonalInsight): string {
+export function insightSources(insight: PersonalInsight, language: Language = "en"): string {
   const sources = [
-    insight.evidence.weightMeasurementIds.length ? "weight measurements" : null,
-    insight.evidence.workoutSessionIds.length ? "workout sessions" : null,
-    insight.evidence.externalActivityIds.length ? "connected activities" : null,
-    insight.evidence.recoveryObservationIds.length ? "recovery observations" : null
-  ].filter((value): value is string => value !== null);
+    insight.evidence.weightMeasurementIds.length ? evidenceLabels[language].weight[1] : null,
+    insight.evidence.workoutSessionIds.length ? evidenceLabels[language].workout[1] : null,
+    insight.evidence.externalActivityIds.length ? evidenceLabels[language].connected[1] : null,
+    insight.evidence.recoveryObservationIds.length ? evidenceLabels[language].recovery[1] : null
+  ].filter(value => value !== null);
   return sources.join(", ");
 }
 
+/** Resolves the local date of an existing evidence link without displaying API payloads. */
+export async function evidenceDate(href: string): Promise<string> {
+  if (!/^\/api\/v1\/(weight-measurements|training\/sessions|recovery\/observations)\/[a-zA-Z0-9-]+$/u.test(href)) {
+    throw new Error("Invalid record link");
+  }
+  const response = await journalRequest(href);
+  if (!response.ok) throw new Error("Record not available");
+  const record = await response.json() as { localDate?: string };
+  if (!isLocalDate(record.localDate)) throw new Error("Record date unavailable");
+  return record.localDate;
+}
+
 /** Builds owner-scoped source links only for fact types with a safe detail read. */
-export function insightEvidenceLinks(insight: PersonalInsight): readonly { readonly label: string; readonly href: string }[] {
+export function insightEvidenceLinks(insight: PersonalInsight, language: Language = "en"): readonly { readonly label: string; readonly href: string }[] {
   return [
-    ...insight.evidence.weightMeasurementIds.map((id, index) => ({ label: `Weight measurement ${index + 1}`, href: `/api/v1/weight-measurements/${encodeURIComponent(id)}` })),
-    ...insight.evidence.workoutSessionIds.map((id, index) => ({ label: `Workout session ${index + 1}`, href: `/api/v1/training/sessions/${encodeURIComponent(id)}` })),
-    ...insight.evidence.recoveryObservationIds.map((id, index) => ({ label: `Recovery observation ${index + 1}`, href: `/api/v1/recovery/observations/${encodeURIComponent(id)}` }))
+    ...insight.evidence.weightMeasurementIds.map((id, index) => ({ label: `${evidenceLabels[language].weight[0]} ${index + 1}`, href: `/api/v1/weight-measurements/${encodeURIComponent(id)}` })),
+    ...insight.evidence.workoutSessionIds.map((id, index) => ({ label: `${evidenceLabels[language].workout[0]} ${index + 1}`, href: `/api/v1/training/sessions/${encodeURIComponent(id)}` })),
+    ...insight.evidence.recoveryObservationIds.map((id, index) => ({ label: `${evidenceLabels[language].recovery[0]} ${index + 1}`, href: `/api/v1/recovery/observations/${encodeURIComponent(id)}` }))
   ];
 }
 
@@ -179,7 +184,7 @@ export function dayRoute(localDate: string, timezone: string): string {
 /** Same-origin adapter for the bounded progress overview contract. */
 export async function fetchProgressOverview(from: string, to: string, timezone: string, signal?: AbortSignal): Promise<ProgressOverview> {
   const query = new URLSearchParams({ from, to, timezone });
-  const response = await fetch(`/api/v1/progress-overview?${query.toString()}`, { credentials: "same-origin", headers: { accept: "application/json" }, signal: signal ?? null });
+  const response = await journalRequest(`/api/v1/progress-overview?${query.toString()}`, { signal: signal ?? null });
   if (!response.ok) throw Object.assign(new Error("Progress overview unavailable"), { status: response.status });
   return await response.json() as ProgressOverview;
 }
@@ -187,7 +192,7 @@ export async function fetchProgressOverview(from: string, to: string, timezone: 
 /** Same-origin adapter for provider-neutral profile data coverage. */
 export async function fetchProgressDataCoverage(localDate: string, timezone: string): Promise<ProgressDataCoverage> {
   const query = new URLSearchParams({ localDate, timezone });
-  const response = await fetch(`/api/v1/progress-data-coverage?${query.toString()}`, { credentials: "same-origin", headers: { accept: "application/json" } });
+  const response = await journalRequest(`/api/v1/progress-data-coverage?${query.toString()}`);
   if (!response.ok) throw Object.assign(new Error("Profile data coverage unavailable"), { status: response.status });
   return await response.json() as ProgressDataCoverage;
 }
@@ -195,7 +200,7 @@ export async function fetchProgressDataCoverage(localDate: string, timezone: str
 /** Fetches the same evidence-gated projection available to Coach. */
 export async function fetchPersonalInsights(localDate: string, timezone: string): Promise<PersonalInsightsResult> {
   const query = new URLSearchParams({ localDate, timezone });
-  const response = await fetch(`/api/v1/personal-insights?${query.toString()}`, { credentials: "same-origin", headers: { accept: "application/json" } });
+  const response = await journalRequest(`/api/v1/personal-insights?${query.toString()}`);
   if (!response.ok) throw Object.assign(new Error("Personal insights unavailable"), { status: response.status });
   return await response.json() as PersonalInsightsResult;
 }

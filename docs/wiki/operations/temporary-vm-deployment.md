@@ -51,6 +51,10 @@ Environment secrets:
 
 ```text
 STAGING_DATABASE_URL
+STAGING_API_BROWSER_SESSION_KEYS
+STAGING_BROWSER_AUTH_SERVICE_KEY
+STAGING_IDENTITY_SMTP_USER
+STAGING_IDENTITY_SMTP_PASSWORD
 STAGING_IDENTITY_DATABASE_URL
 STAGING_IDENTITY_TOTP_ENCRYPTION_KEYS
 STAGING_IDENTITY_OAUTH_SIGNING_KEYS
@@ -71,7 +75,29 @@ STAGING_PUBLIC_IPV4
 STAGING_DEPLOYMENT_TOPOLOGY
 STAGING_IDENTITY_TOTP_ACTIVE_KEY_ID
 STAGING_IDENTITY_OAUTH_ACTIVE_SIGNING_KEY_ID
+STAGING_IDENTITY_SMTP_HOST
+STAGING_IDENTITY_SMTP_PORT
+STAGING_IDENTITY_SMTP_FROM
 ```
+
+Before the first release with live session checks and email recovery:
+
+1. Plan a joint Identity and API update. Generate a separate random service
+   credential (43–128 base64url characters, no padding). Keep it distinct
+   from the browser cookie key ring. Reusing Identity cannot rotate this key.
+2. Approve the provider, retention policy and sender domain. Set a relay
+   hostname, implicit TLS port (usually 465), single sender address and
+   single-line credentials in the protected staging Environment. The release
+   preflight checks TLS and authentication without sending mail. Verify
+   actual delivery, language, rejection handling and sender reputation in
+   a separately authorized delivery test before opening recovery to users.
+3. Warn users to keep a working passkey and ideally add a spare before
+   cutover. Old browser snapshots require sign-in again. Unfinished legacy
+   recovery attempts expire. An authenticator alone cannot replace a lost
+   passkey. After upgrading, verify an email address while still signed in.
+4. Retain protected backups of both runtime files and database restore
+   points. Roll back compatible services together. A UI rollback cannot
+   restore revoked credentials or grants. Keep single-factor recovery closed.
 
 Database URL shape:
 

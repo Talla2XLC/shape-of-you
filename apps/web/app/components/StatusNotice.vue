@@ -1,4 +1,6 @@
 <script setup lang="ts">
+
+const { translate } = useLanguage();
 defineProps<{
   kind?: "error" | "success" | "info";
   message: string;
@@ -12,6 +14,6 @@ defineProps<{
     :role="kind === 'error' ? 'alert' : 'status'"
     aria-live="polite"
   >
-    {{ message }}
+    {{ translate(message) }}
   </p>
 </template>

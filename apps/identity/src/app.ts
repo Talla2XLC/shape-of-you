@@ -1,3 +1,5 @@
+import { bearerValueMatches, hashBearerValue } from "./authentication/crypto.js";
+import { isIP } from "node:net";
 import { createHash } from "node:crypto";
 import {
   createServer,
@@ -33,6 +35,10 @@ export interface IdentityReadinessProbe {
 export interface IdentityServerDependencies {
   /** Readiness probe for the service-owned PostgreSQL database. */
   readonly readiness: IdentityReadinessProbe;
+  /** Resolve only the deployment-owned edge, never a hostname supplied by a request. */
+  readonly edgeAddresses?: () => Promise<readonly string[]>;
+  /** Shared credential for internal session and grant checks. */
+  readonly serviceKey?: string | undefined;
   /** Optional passkey application service when authentication routes are enabled. */
   readonly authentication?: IdentityAuthenticationService;
   /** Exact browser Origin accepted by every POST route. */
@@ -43,6 +49,16 @@ export interface IdentityServerDependencies {
   readonly oauthRuntime?: OAuthRuntime;
   /** Emergency mode serving only OAuth metadata and JWKS while issuance is halted. */
   readonly oauthIssuanceDisabled?: boolean;
+}
+
+// Only the configured reverse proxy overwrites X-Real-IP. Direct clients
+// and ambiguous forwarded headers retain their socket-based quota.
+async function mailSource(request: IncomingMessage, dependencies: IdentityServerDependencies) {
+  const peer = request.socket.remoteAddress ?? "unknown";
+  const address = request.headers["x-real-ip"];
+  if (!dependencies.edgeAddresses || typeof address !== "string" || !isIP(address)) return peer;
+  const edge = await dependencies.edgeAddresses();
+  return edge.includes(peer) || edge.includes(peer.replace(/^::ffff:/, "")) ? address : peer;
 }
 
 function reportUnexpectedRequestError(
@@ -87,7 +103,9 @@ function reportUnexpectedRequestError(
 }
 
 const challengeSchema = z.object({ challengeId: z.string().uuid() });
+const languageSchema = z.enum(["en", "ru"]);
 const registrationVerificationSchema = challengeSchema.extend({
+  language: languageSchema.optional(),
   label: z.string().trim().min(1).max(200).optional(),
   response: z.object({ id: z.string().min(1) }).passthrough()
 });
@@ -97,12 +115,11 @@ const authenticationVerificationSchema = challengeSchema.extend({
 });
 const passkeyRenameSchema = z.object({ label: z.string().trim().min(1).max(200) });
 const totpSetupSchema = z.object({
-  loginHandle: z.string().trim().min(3).max(64)
+  loginHandle: z.string().trim().min(3).max(64).optional()
 });
 const totpCodeSchema = z.object({ code: z.string().regex(/^\d{6}$/) });
-const totpRecoverySchema = totpCodeSchema.extend({
-  loginHandle: z.string().trim().min(3).max(64)
-});
+const addressSchema=z.object({address:z.string().trim().max(254).email().toLowerCase()}).strict();
+const emailVerificationSchema=totpCodeSchema.extend({id:z.string().uuid(),nonce:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict();
 
 function writeJson(
   response: ServerResponse,
@@ -131,8 +148,15 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   }
 }
 
+function deviceName(agent:string) {
+  const os = ["iPhone","iPad","Android","Windows","Macintosh","Linux"].find(value=>agent.includes(value));
+  const browser = /Edg\//.test(agent)?"Edge":/Firefox|FxiOS/.test(agent)?"Firefox":/Chrome|CriOS/.test(agent)?"Chrome":/Safari/.test(agent)?"Safari":null;
+  return [os,browser].filter(Boolean).join(" · ") || undefined;
+}
+
 function requestAuthority(request: IncomingMessage) {
   return {
+    confirmation: typeof request.headers["x-passkey-confirmation"] === "string" ? request.headers["x-passkey-confirmation"] : undefined,
     authorization: request.headers.authorization,
     cookie: request.headers.cookie,
     csrfToken:
@@ -151,8 +175,32 @@ async function handleAuthenticationRequest(
   if (!dependencies.authentication || !dependencies.publicOrigin) return false;
   response.setHeader("cache-control", "no-store");
   const method = request.method ?? "GET";
+  if (method==="POST" && ["/v1/internal/browser-session","/v1/internal/grant"].includes(pathname)) {
+    const token=request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43,128})$/)?.[1];
+    if (request.headers.origin || !dependencies.serviceKey || !token ||
+      !bearerValueMatches(token,hashBearerValue(dependencies.serviceKey))) {
+      throw new IdentityAuthenticationError(403,"forbidden","Not authorized");
+    }
+    if(pathname==="/v1/internal/grant") {
+      const body=z.object({subject:z.string().uuid(),grant:z.string().uuid()}).strict().parse(await readJson(request));
+      writeJson(response,200,await dependencies.authentication.grantActive(body.subject,body.grant));
+      return true;
+    }
+    const body=z.object({issuer:z.literal(dependencies.publicOrigin),client:z.string().min(1).max(200),
+      subject:z.string().uuid(),sid:z.string().min(1).max(200),close:z.boolean()}).strict().parse(await readJson(request));
+    writeJson(response,200,await dependencies.authentication.browserStatus(body));
+    return true;
+  }
   if (["POST", "PATCH", "DELETE"].includes(method) && request.headers.origin !== dependencies.publicOrigin) {
     throw new IdentityAuthenticationError(403, "invalid_origin", "Request Origin is not allowed");
+  }
+  if (method==="POST" && pathname==="/v1/security/confirm") {
+    const body=z.object({ purpose:z.string().min(1).max(100), assertion:authenticationVerificationSchema.optional() }).strict().parse(await readJson(request));
+    const auth=requestAuthority(request);
+    writeJson(response,200,body.assertion
+      ? await dependencies.authentication.confirmAction(auth,body.purpose,body.assertion.challengeId,body.assertion.response as unknown as AuthenticationResponseJSON)
+      : await dependencies.authentication.beginConfirmation(auth,body.purpose));
+    return true;
   }
   if (method === "POST" && pathname === "/v1/webauthn/registration/options") {
     const result = await dependencies.authentication.createRegistrationOptions(
@@ -167,6 +215,7 @@ async function handleAuthenticationRequest(
       authority: requestAuthority(request),
       challengeId: body.challengeId,
       label: body.label,
+      language: body.language,
       response: body.response as unknown as RegistrationResponseJSON
     });
     writeJson(response, 201, result);
@@ -181,11 +230,22 @@ async function handleAuthenticationRequest(
     const body = authenticationVerificationSchema.parse(await readJson(request));
     const result = await dependencies.authentication.verifyAuthentication({
       challengeId: body.challengeId,
+      device: deviceName(request.headers["user-agent"] ?? ""),
       oauthInteractionCredential: body.oauthInteractionCredential,
       response: body.response as unknown as AuthenticationResponseJSON
     });
     response.setHeader("set-cookie", [result.cookie, result.csrfCookie]);
     writeJson(response, 200, result.body);
+    return true;
+  }
+  if (method === "GET" && pathname === "/v1/profile") {
+    response.setHeader("cache-control", "no-store");
+    writeJson(response, 200, await dependencies.authentication.currentProfile(requestAuthority(request)));
+    return true;
+  }
+  if (method === "PATCH" && pathname === "/v1/security/language") {
+    const body = z.object({ language: languageSchema }).strict().parse(await readJson(request));
+    writeJson(response, 200, await dependencies.authentication.setLanguage(requestAuthority(request), body.language));
     return true;
   }
   if (method === "GET" && pathname === "/v1/security/passkeys") {
@@ -209,6 +269,12 @@ async function handleAuthenticationRequest(
     return true;
   }
   const sessionMatch = pathname.match(/^\/v1\/security\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/);
+  if (method === "DELETE" && pathname === "/v1/security/sessions/all") {
+    const result=await dependencies.authentication.revokeSession(requestAuthority(request),"all");
+    response.setHeader("set-cookie",expiredIdentityCookies());
+    writeJson(response,200,result);
+    return true;
+  }
   if (method === "DELETE" && sessionMatch) {
     const result = await dependencies.authentication.revokeSession(requestAuthority(request), sessionMatch[1]!);
     if (result.currentSessionRevoked) response.setHeader("set-cookie", expiredIdentityCookies());
@@ -225,9 +291,35 @@ async function handleAuthenticationRequest(
     writeJson(response, 200, await dependencies.authentication.confirmTotpSetup(requestAuthority(request), body.code));
     return true;
   }
-  if (method === "POST" && pathname === "/v1/recovery/totp") {
-    const body = totpRecoverySchema.parse(await readJson(request));
-    writeJson(response, 200, await dependencies.authentication.startTotpRecovery(body.loginHandle, body.code));
+  if(method==="GET" && pathname==="/v1/security/recovery"){
+    writeJson(response,200,await dependencies.authentication.recoveryState(requestAuthority(request)));
+    return true;
+  }
+  if(method==="POST" && (pathname==="/v1/security/email" || pathname==="/v1/recovery/email")){
+    const {address}=addressSchema.parse(await readJson(request));
+    writeJson(response,202,await dependencies.authentication.sendEmail(address, await mailSource(request, dependencies),
+      pathname.startsWith("/v1/security/")?requestAuthority(request):undefined));
+    return true;
+  }
+  if(method==="POST" && (pathname==="/v1/security/email/verify" || pathname==="/v1/recovery/email/verify")){
+    const body=emailVerificationSchema.parse(await readJson(request));
+    writeJson(response,200,await dependencies.authentication.verifyEmail(body,
+      pathname.startsWith("/v1/security/")?requestAuthority(request):undefined));
+    return true;
+  }
+  if(method==="POST" && pathname==="/v1/security/recovery"){
+    const {action}=z.object({action:z.enum(["codes","disable"])}).strict().parse(await readJson(request));
+    writeJson(response,200,await dependencies.authentication.manageRecovery(requestAuthority(request),action));
+    return true;
+  }
+  if(method==="POST" && pathname==="/v1/recovery/complete"){
+    const input=z.object({id:z.string().uuid(),ticket:z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      method:z.enum(["totp","backup"]),code:z.string().trim().min(6).max(64)}).strict().parse(await readJson(request));
+    writeJson(response,200,await dependencies.authentication.completeRecovery(input));
+    return true;
+  }
+  if(method==="POST" && pathname==="/v1/recovery/totp"){
+    writeJson(response,401,{error:"authentication_required",message:"Email confirmation required"});
     return true;
   }
   return false;
