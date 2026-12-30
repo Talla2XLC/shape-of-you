@@ -35,11 +35,13 @@ async function checkSession() {
       <p class="lede">
         {{ t('bringMealsWorkoutsAndRecoveryTogetherFollow') }}
       </p>
-      <a
+      <NuxtLink
         v-if="sessionState === 'active'"
         class="button"
-        href="/progress"
-      >{{ t('openProgress') }}</a>
+        to="/progress"
+      >
+        {{ t('openProgress') }}
+      </NuxtLink>
       <a
         v-else-if="sessionState === 'inactive'"
         class="button"

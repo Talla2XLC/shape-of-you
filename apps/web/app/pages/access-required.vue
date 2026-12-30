@@ -1,6 +1,7 @@
 <script setup lang="ts">
 
 const { t } = useLanguage();
+const { settings } = useJournalLinks();
 </script>
 <template>
   <section class="auth-wrap">
@@ -19,14 +20,18 @@ const { t } = useLanguage();
         :message="t('askTheAdministratorToLinkThisAccount')"
       />
       <div class="button-row">
-        <a
+        <NuxtLink
           class="button"
-          href="/"
-        >{{ t('returnHome') }}</a>
-        <a
+          to="/"
+        >
+          {{ t('returnHome') }}
+        </NuxtLink>
+        <NuxtLink
           class="button button-secondary"
-          href="/settings"
-        >{{ t('profileAndSignOut') }}</a>
+          :to="settings"
+        >
+          {{ t('profileAndSignOut') }}
+        </NuxtLink>
       </div>
     </div>
   </section>

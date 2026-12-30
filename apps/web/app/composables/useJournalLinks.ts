@@ -6,6 +6,12 @@ export function useJournalLinks() {
   const { theme } = useAppearance();
   const onIdentity = window.location.origin === new URL(identityOrigin).origin;
   const split = new URL(identityOrigin).origin !== new URL(journalOrigin).origin;
+  const settings = computed(() => {
+    if (onIdentity) return "/settings";
+    const url = new URL("/settings", identityOrigin);
+    url.searchParams.set("appearance", theme.value);
+    return url.href;
+  });
 
   function journal(path: string) {
     const target = new URL(path, journalOrigin);
@@ -17,5 +23,5 @@ export function useJournalLinks() {
     if (onIdentity && split) next.searchParams.set("appearance", theme.value);
     return journal(browserAuth.signInUrl(next.pathname + next.search));
   }
-  return { journal, openJournal, onIdentity, split };
+  return { journal, openJournal, onIdentity, split, settings };
 }

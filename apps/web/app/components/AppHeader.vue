@@ -2,7 +2,7 @@
 
 const { t } = useLanguage();
 const route = useRoute();
-const { onIdentity, split, openJournal, journal } = useJournalLinks();
+const { onIdentity, split, openJournal, journal, settings } = useJournalLinks();
 const accountPage = computed(() => onIdentity && split);
 const dialog = ref<HTMLDialogElement>();
 const links = computed(() => [
@@ -83,7 +83,7 @@ const active = computed(() => route.path.startsWith("/days/") ? "/journal" : rou
           </NuxtLink>
           <NuxtLink
             class="round settings"
-            to="/settings"
+            :to="settings"
             :title="t('settings')"
             :aria-label="t('settings')"
           >

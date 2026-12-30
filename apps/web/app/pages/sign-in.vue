@@ -64,7 +64,9 @@ async function signIn(): Promise<void> {
         >
           {{ busy ? t('checkingYourPasskey') : t('signInWithAPasskey') }}
         </button>
-        <a href="/recover">{{ t('lostKey') }}</a>
+        <NuxtLink to="/recover">
+          {{ t('lostKey') }}
+        </NuxtLink>
       </div>
     </div>
   </section>
