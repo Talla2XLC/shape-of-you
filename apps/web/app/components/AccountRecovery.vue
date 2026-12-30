@@ -331,11 +331,13 @@ onBeforeUnmount(()=>{disposed=true;reset();});
       >
         {{ t(setupMode?'cancel':'recoveryRetry') }}
       </button>
-      <a
+      <NuxtLink
         v-if="!setupMode"
         class="button button-secondary"
-        href="/sign-in"
-      >{{ t('signInWithAPasskey') }}</a>
+        to="/sign-in"
+      >
+        {{ t('signInWithAPasskey') }}
+      </NuxtLink>
     </fieldset>
     <p
       v-if="busy"

@@ -117,4 +117,18 @@ jobs:
       identity_schema_backward_compatible: false
       identity_oauth_clients_backward_compatible: false
       run_write_smoke: false
-    # The deployment job resolves named secrets from the staging environment.
+    # Declare each binding even when its value exists only in the staging environment.
+    secrets:
+      STAGING_VM_SSH_PRIVATE_KEY: ${{ secrets.STAGING_VM_SSH_PRIVATE_KEY }}
+      STAGING_VM_KNOWN_HOSTS: ${{ secrets.STAGING_VM_KNOWN_HOSTS }}
+      STAGING_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+      STAGING_API_BROWSER_SESSION_KEYS: ${{ secrets.STAGING_API_BROWSER_SESSION_KEYS }}
+      STAGING_BROWSER_AUTH_SERVICE_KEY: ${{ secrets.STAGING_BROWSER_AUTH_SERVICE_KEY }}
+      STAGING_IDENTITY_DATABASE_URL: ${{ secrets.STAGING_IDENTITY_DATABASE_URL }}
+      STAGING_IDENTITY_TOTP_ENCRYPTION_KEYS: ${{ secrets.STAGING_IDENTITY_TOTP_ENCRYPTION_KEYS }}
+      STAGING_IDENTITY_OAUTH_SIGNING_KEYS: ${{ secrets.STAGING_IDENTITY_OAUTH_SIGNING_KEYS }}
+      STAGING_IDENTITY_OAUTH_COOKIE_KEYS: ${{ secrets.STAGING_IDENTITY_OAUTH_COOKIE_KEYS }}
+      STAGING_IDENTITY_SMTP_USER: ${{ secrets.STAGING_IDENTITY_SMTP_USER }}
+      STAGING_IDENTITY_SMTP_PASSWORD: ${{ secrets.STAGING_IDENTITY_SMTP_PASSWORD }}
+      STAGING_INTERVALS_ICU_CLIENT_SECRET: ${{ secrets.STAGING_INTERVALS_ICU_CLIENT_SECRET }}
+      STAGING_INTEGRATION_ENCRYPTION_KEY_RING: ${{ secrets.STAGING_INTEGRATION_ENCRYPTION_KEY_RING }}

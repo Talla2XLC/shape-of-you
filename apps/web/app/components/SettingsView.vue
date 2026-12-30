@@ -50,14 +50,14 @@ const { openJournal } = useJournalLinks();
       </div>
       <div class="stack">
         <section class="panel">
-          <a
+          <NuxtLink
             class="item"
-            href="/security"
+            to="/security"
           >
             <AppIcon name="shield" />
             <span>{{ t('security') }}<small>{{ t('passkeysAndActiveSessions') }}</small></span>
             <AppIcon name="next" />
-          </a>
+          </NuxtLink>
           <NuxtLink
             class="item"
             :to="openJournal('/timezone')"

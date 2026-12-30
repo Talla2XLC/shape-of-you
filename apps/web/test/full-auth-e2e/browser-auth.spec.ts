@@ -55,6 +55,17 @@ test("browser OAuth opens progress, reflects its session, and restores a protect
   await page.goto("/");
   await expect(page.getByRole("link", { name: "Открыть дневник" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Continue with a passkey" })).toHaveCount(0);
+  const journalHeader = await page.locator(".site-header:not([aria-hidden])").elementHandle();
+  await page.getByRole("link", { name: "Открыть дневник" }).click();
+  await expect(page.getByRole("heading", { name: "Сегодня" })).toBeVisible();
+  for (const path of ["/journal", "/trends", "/connections", "/progress"]) {
+    await page.locator(`nav a[href="${path}"]`).click();
+    await expect(page).toHaveURL(path);
+    expect(await journalHeader.evaluate(element => element.isConnected)).toBe(true);
+  }
+  // Leave the live journal before simulating cookie loss in the next scenario.
+  await page.locator("a.brand").click();
+  await expect(page.getByRole("link", { name: "Открыть дневник" })).toBeVisible();
 
   await context.clearCookies({ name: "__Host-shape_of_you_api_session" });
   await context.clearCookies({ name: "__Host-shape_of_you_api_csrf" });

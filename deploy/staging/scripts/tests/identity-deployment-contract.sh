@@ -75,6 +75,30 @@ assert_contains "$DEPLOY_WORKFLOW" 'https://chatgpt.com/connector_platform_oauth
 assert_contains "$DEPLOY_WORKFLOW" 'STAGING_IDENTITY_WEB_REDIRECT_URI'
 assert_contains "$DEPLOY_WORKFLOW" 'STAGING_API_BROWSER_SESSION_KEYS'
 assert_not_contains "$PROMOTE_WORKFLOW" 'secrets: inherit'
+# Compare the actual staging bindings at both ends of the reusable job. A
+# reference in the deploy step alone will silently resolve to an empty value.
+sed -n 's/^          [A-Z0-9_]*: ${{ secrets\.\([A-Z0-9_]*\) }}$/\1/p' \
+  "$DEPLOY_WORKFLOW" | LC_ALL=C sort -u > "$RENDER_ROOT/consumed"
+sed -n '/^  deploy-staging:$/,$p' "$PROMOTE_WORKFLOW" |
+  sed -n '/^    secrets:$/,/^    [^ ]/p' |
+  sed -n 's/^      \([A-Z0-9_]*\): ${{ secrets\.\1 }}$/\1/p' |
+  LC_ALL=C sort > "$RENDER_ROOT/forwarded"
+sed -n '/^  workflow_call:$/,/^  [^ ]/p' "$DEPLOY_WORKFLOW" |
+  sed -n '/^    secrets:$/,/^    [^ ]/p' > "$RENDER_ROOT/declarations"
+sed -n 's/^      \([A-Z0-9_]*\):$/\1/p' "$RENDER_ROOT/declarations" |
+  LC_ALL=C sort > "$RENDER_ROOT/declared"
+test -s "$RENDER_ROOT/consumed"
+diff -u "$RENDER_ROOT/consumed" "$RENDER_ROOT/forwarded"
+diff -u "$RENDER_ROOT/consumed" "$RENDER_ROOT/declared"
+while IFS= read -r name; do
+  case "$name" in
+    STAGING_INTERVALS_ICU_CLIENT_SECRET|STAGING_INTEGRATION_ENCRYPTION_KEY_RING) required=false ;;
+    *) required=true ;;
+  esac
+  grep -A1 "^      $name:$" "$RENDER_ROOT/declarations" | grep -qx "        required: $required"
+done < "$RENDER_ROOT/consumed"
+assert_contains "$DEPLOY_WORKFLOW" 'Missing staging SSH key or known hosts'
+assert_contains "$DEPLOY_WORKFLOW" 'Missing staging setting $field'
 assert_contains "$DEPLOY_WORKFLOW" 'secrets.STAGING_BROWSER_AUTH_SERVICE_KEY'
 assert_contains "$CONTROLLER" 'read_current_release_value BROWSER_AUTH_SERVICE_KEY'
 assert_contains "$CONTROLLER" 'Browser credential rotation requires a full Identity deployment.'

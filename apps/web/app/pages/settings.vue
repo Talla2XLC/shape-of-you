@@ -3,10 +3,9 @@ import { identityRoute, readIdentityCsrfCookie } from "~/lib/browser-security";
 import { createAccountApi, IdentityApiError } from "~/lib/identity-api";
 import type { Language } from "~/lib/locale";
 
-const { onIdentity, openJournal } = useJournalLinks();
+const { onIdentity, openJournal, settings } = useJournalLinks();
 const identity = useRuntimeConfig().public.identityOrigin;
 const { language, t } = useLanguage();
-const { theme } = useAppearance();
 const api = createAccountApi();
 const busy = ref(true);
 const saving = ref(false);
@@ -14,6 +13,7 @@ const saved = ref(false);
 const failed = ref(false);
 const error = ref(false);
 const profile = shallowRef<Awaited<ReturnType<typeof api.currentProfile>> | null>(null);
+let disposed = false;
 
 function expired(cause: unknown) {
   if (!(cause instanceof IdentityApiError) || ![401, 403].includes(cause.status)) return false;
@@ -22,16 +22,18 @@ function expired(cause: unknown) {
 }
 async function load() {
   if (!onIdentity) {
-    window.location.replace(identityRoute(identity, "/settings?appearance=" + theme.value));
+    window.location.replace(settings.value);
     return;
   }
   busy.value = true;
   failed.value = false;
   try {
-    profile.value = await api.currentProfile();
-    language.value = profile.value.language;
+    const next = await api.currentProfile();
+    if (disposed) return;
+    profile.value = next;
+    language.value = next.language;
   } catch (cause) {
-    if (!expired(cause)) failed.value = true;
+    if (!disposed && !expired(cause)) failed.value = true;
   } finally {
     busy.value = false;
   }
@@ -44,13 +46,14 @@ async function choose(next: Language) {
     const csrf = readIdentityCsrfCookie(document.cookie);
     if (!csrf) throw new IdentityApiError(403, "csrf_missing");
     const result = await api.setLanguage(next, csrf);
+    if (disposed) return;
     if (result.language !== next) throw new Error("Unconfirmed language");
     profile.value = { ...profile.value, language: next };
     language.value = next;
     saved.value = true;
     profileChannel?.postMessage("changed");
   } catch (cause) {
-    if (!expired(cause)) error.value = true;
+    if (!disposed && !expired(cause)) error.value = true;
   } finally {
     saving.value = false;
   }
@@ -81,6 +84,7 @@ onMounted(()=>{
   interval=window.setInterval(synchronize,60000);
 });
 onBeforeUnmount(()=>{
+  disposed = true;
   sequence++;
   window.clearInterval(interval);
   document.removeEventListener("visibilitychange",synchronize);

@@ -2,6 +2,33 @@ name: Deploy staging
 
 on:
   workflow_call:
+    secrets:
+      STAGING_VM_SSH_PRIVATE_KEY:
+        required: true
+      STAGING_VM_KNOWN_HOSTS:
+        required: true
+      STAGING_DATABASE_URL:
+        required: true
+      STAGING_API_BROWSER_SESSION_KEYS:
+        required: true
+      STAGING_BROWSER_AUTH_SERVICE_KEY:
+        required: true
+      STAGING_IDENTITY_DATABASE_URL:
+        required: true
+      STAGING_IDENTITY_TOTP_ENCRYPTION_KEYS:
+        required: true
+      STAGING_IDENTITY_OAUTH_SIGNING_KEYS:
+        required: true
+      STAGING_IDENTITY_OAUTH_COOKIE_KEYS:
+        required: true
+      STAGING_IDENTITY_SMTP_USER:
+        required: true
+      STAGING_IDENTITY_SMTP_PASSWORD:
+        required: true
+      STAGING_INTERVALS_ICU_CLIENT_SECRET:
+        required: false
+      STAGING_INTEGRATION_ENCRYPTION_KEY_RING:
+        required: false
     inputs:
       release_id:
         required: true
@@ -175,6 +202,10 @@ jobs:
           SSH_KNOWN_HOSTS: ${{ secrets.STAGING_VM_KNOWN_HOSTS }}
         run: |
           set -eu
+          if [[ -z "$SSH_PRIVATE_KEY" || -z "$SSH_KNOWN_HOSTS" ]]; then
+            echo "::error::Missing staging SSH key or known hosts. Check the deployment secret bindings."
+            exit 1
+          fi
           install -d -m 0700 "$HOME/.ssh"
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/id_ed25519"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
@@ -212,32 +243,34 @@ jobs:
           API_IDENTITY_KID_DENY_CAPABILITY_VERSION: ${{ steps.api_publication.outputs.api_identity_kid_deny_capability_version }}
         run: |
           set -eu
+          # required checks the caller's bindings. Check actual availability without logging values.
+          require_fields() {
+            local field
+            for field in "$@"; do
+              if [[ -z "${!field}" ]]; then
+                echo "::error::Missing staging setting $field. Check the environment and workflow bindings."
+                exit 1
+              fi
+            done
+          }
+          require_fields BROWSER_AUTH_SERVICE_KEY DATABASE_URL API_BROWSER_SESSION_KEYS GHCR_TOKEN
+          if [ "$DEPLOY_IDENTITY" = true ]; then
+            require_fields IDENTITY_SMTP_HOST IDENTITY_SMTP_PORT IDENTITY_SMTP_FROM \
+              IDENTITY_SMTP_USER IDENTITY_SMTP_PASSWORD IDENTITY_DATABASE_URL \
+              IDENTITY_TOTP_ACTIVE_KEY_ID IDENTITY_TOTP_ENCRYPTION_KEYS \
+              IDENTITY_OAUTH_ACTIVE_SIGNING_KEY_ID IDENTITY_OAUTH_SIGNING_KEYS \
+              IDENTITY_OAUTH_COOKIE_KEYS IDENTITY_CHATGPT_REDIRECT_URI IDENTITY_WEB_REDIRECT_URI
+          fi
           # Reject line breaks before serializing any credentials into the wrapper protocol.
           for field in BROWSER_AUTH_SERVICE_KEY IDENTITY_SMTP_HOST IDENTITY_SMTP_PORT IDENTITY_SMTP_FROM IDENTITY_SMTP_USER IDENTITY_SMTP_PASSWORD; do
             value=${!field}
             [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || exit 1
           done
           [[ "$BROWSER_AUTH_SERVICE_KEY" =~ ^[A-Za-z0-9_-]{43,128}$ ]] || exit 1
-          test -n "$DATABASE_URL"
           if [ "$DEPLOY_IDENTITY" = true ]; then
-            test -n "$IDENTITY_SMTP_HOST"
-            test -n "$IDENTITY_SMTP_PORT"
-            test -n "$IDENTITY_SMTP_FROM"
-            test -n "$IDENTITY_SMTP_USER"
-            test -n "$IDENTITY_SMTP_PASSWORD"
-            test -n "$IDENTITY_DATABASE_URL"
-            test -n "$IDENTITY_TOTP_ACTIVE_KEY_ID"
-            test -n "$IDENTITY_TOTP_ENCRYPTION_KEYS"
-            test -n "$IDENTITY_OAUTH_ACTIVE_SIGNING_KEY_ID"
-            test -n "$IDENTITY_OAUTH_SIGNING_KEYS"
-            test -n "$IDENTITY_OAUTH_COOKIE_KEYS"
-            test -n "$IDENTITY_CHATGPT_REDIRECT_URI"
-            test -n "$IDENTITY_WEB_REDIRECT_URI"
             test "$IDENTITY_CHATGPT_REDIRECT_URI" = 'https://chatgpt.com/connector_platform_oauth_redirect'
             test "$IDENTITY_WEB_REDIRECT_URI" = 'https://staging.shape-of-you.ru/api/browser-auth/callback'
           fi
-          test -n "$API_BROWSER_SESSION_KEYS"
-          test -n "$GHCR_TOKEN"
           printf '%s\n' "$API_SOURCE_RUN_ID" | grep -Eq '^[1-9][0-9]*$'
           printf '%s\n' "$API_IDENTITY_KID_DENY_CAPABILITY_VERSION" | grep -Eq '^(0|1)$'
           target="$VM_USER@$VM_HOST"

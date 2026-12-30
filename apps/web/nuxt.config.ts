@@ -1,6 +1,7 @@
 export default defineNuxtConfig({
   compatibilityDate: "2026-08-07",
   ssr: false,
+  spaLoadingTemplate: "spa-loading-template.html",
   css: ["~/assets/css/main.css"],
   devtools: { enabled: false },
   nitro: { preset: "static" },
@@ -32,6 +33,19 @@ export default defineNuxtConfig({
   app: {
     head: {
       htmlAttrs: { lang: "en" },
+      // Paint the static shell in the selected theme before the Nuxt bundle loads.
+      script: [{
+        tagPriority: "critical",
+        innerHTML: `(() => {
+          let choice = new URLSearchParams(location.search).get("appearance");
+          if (!["light", "dark", "system"].includes(choice)) {
+            try { choice = localStorage.getItem("shape-of-you:theme"); } catch {}
+          }
+          const dark = choice === "dark" ||
+            (choice !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+        })();`
+      }],
       title: "Shape of You",
       link: [
         { rel: "icon", type: "image/png", sizes: "32x32", href: "/brand/favicon-light-32.png" },

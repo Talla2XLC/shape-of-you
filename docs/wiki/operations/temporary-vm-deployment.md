@@ -63,6 +63,16 @@ STAGING_VM_SSH_PRIVATE_KEY
 STAGING_VM_KNOWN_HOSTS
 ```
 
+The deployment job selects the protected `staging` environment. For each
+secret used there, declare its name under `workflow_call.secrets` in
+`deploy-staging.yml` and pass the same name in the `deploy-staging` job of
+`promote-staging.yml`. A missing binding can leave a value empty even when
+direct deployment succeeds. Do not duplicate values into repository secrets.
+The optional Intervals.icu integration also forwards
+`STAGING_INTERVALS_ICU_CLIENT_SECRET` and `STAGING_INTEGRATION_ENCRYPTION_KEY_RING`.
+Run `sh deploy/staging/scripts/tests/identity-deployment-contract.sh` after
+changing the bindings. Check names only when diagnosing missing settings.
+
 Variables:
 
 ```text

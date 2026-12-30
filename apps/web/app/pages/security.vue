@@ -38,6 +38,7 @@ const messageKind = ref<"error" | "success">("success");
 
 let interval: number | undefined;
 let revision = 0;
+let disposed = false;
 let initialCsrf: ReturnType<typeof readIdentityCsrfCookie>;
 function stillCurrent() {
   if (readIdentityCsrfCookie(document.cookie) === initialCsrf) return true;
@@ -67,6 +68,7 @@ async function revalidate() {
 }
 
 onBeforeUnmount(() => {
+  disposed = true;
   revision++;
   document.removeEventListener("visibilitychange", revalidate);
   window.clearInterval(interval);
@@ -81,7 +83,10 @@ onMounted(async () => {
   initialCsrf = readIdentityCsrfCookie(document.cookie);
   document.addEventListener("visibilitychange", revalidate);
   interval = window.setInterval(revalidate, 60000);
-  void api.currentProfile().then(profile => { language.value = profile.language; }).catch(() => undefined);
+  const initialRevision = revision;
+  void api.currentProfile().then(profile => {
+    if (revision === initialRevision && stillCurrent()) language.value = profile.language;
+  }).catch(() => undefined);
   await refresh();
 });
 
@@ -97,6 +102,7 @@ function signIn(): void {
 }
 
 async function refresh(): Promise<void> {
+  if (disposed) return;
   loading.value = failed.value || loading.value;
   if (failed.value) message.value = "";
   failed.value = false;
@@ -105,6 +111,7 @@ async function refresh(): Promise<void> {
       api.listPasskeys(),
       api.listSessions()
     ]);
+    if (disposed) return;
     passkeys.value = passkeyResult.passkeys;
     sessions.value = sessionResult.sessions;
     currentCredentialId.value = passkeyResult.currentCredentialId;
@@ -112,6 +119,7 @@ async function refresh(): Promise<void> {
       labels[passkey.id] = passkey.label ?? "";
     }
   } catch (error) {
+    if (disposed) return;
     if (error instanceof IdentityApiError && (error.status === 401 || error.status === 403)) {
       signIn();
       return;
@@ -257,7 +265,9 @@ function formatDate(value: string | null): string {
   <section>
     <div class="security-heading">
       <div class="row between">
-        <a href="/settings">← {{ t('settings') }}</a>
+        <NuxtLink to="/settings">
+          ← {{ t('settings') }}
+        </NuxtLink>
         <a :href="openJournal()">{{ t('openJournal') }} →</a>
       </div>
       <p class="eyebrow">
