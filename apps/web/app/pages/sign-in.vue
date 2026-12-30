@@ -7,6 +7,10 @@ import { createIdentityApi } from "~/lib/identity-api";
 import { userMessage } from "~/lib/user-message";
 import { authenticateWithPasskey } from "~/lib/webauthn";
 
+
+const { t } = useLanguage();
+const { openJournal } = useJournalLinks();
+const route = useRoute();
 const config = useRuntimeConfig();
 const identityOrigin = String(config.public.identityOrigin);
 const busy = ref(false);
@@ -23,7 +27,9 @@ async function signIn(): Promise<void> {
   message.value = "";
   try {
     await authenticateWithPasskey(createIdentityApi());
-    window.location.assign(identityRoute(identityOrigin, "/security"));
+    const destination = route.query.next;
+    window.location.replace(destination === "settings" || destination === "security"
+      ? identityRoute(identityOrigin, "/" + destination) : openJournal());
   } catch (error) {
     message.value = userMessage(error);
   } finally {
@@ -36,14 +42,13 @@ async function signIn(): Promise<void> {
   <section class="auth-wrap">
     <div class="auth-card">
       <p class="eyebrow">
-        Identity
+        Shape of You
       </p>
       <h1 class="auth-title">
-        Come back without a password.
+        {{ t('welcomeBack') }}
       </h1>
       <p class="lede">
-        Use a passkey already saved to this device, your phone, or your password
-        manager. Shape of You will ask your browser to verify it.
+        {{ t('useAPasskeyAlreadySavedToThis') }}
       </p>
       <StatusNotice
         v-if="message"
@@ -57,8 +62,9 @@ async function signIn(): Promise<void> {
           :disabled="busy"
           @click="signIn"
         >
-          {{ busy ? "Checking your passkey…" : "Sign in with a passkey" }}
+          {{ busy ? t('checkingYourPasskey') : t('signInWithAPasskey') }}
         </button>
+        <a href="/recover">{{ t('lostKey') }}</a>
       </div>
     </div>
   </section>

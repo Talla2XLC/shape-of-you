@@ -102,6 +102,14 @@ service. That exact HTTPS origin is also the staging WebAuthn RP origin.
 Unknown hosts fail closed at both boundaries. PROXY protocol preserves client
 addresses for logging, forwarding, and rate limiting.
 
+The edge replaces X-Real-IP. For recovery email quotas, Identity accepts a
+single IP only from a socket peer matching the current Compose edge address
+when IDENTITY_TRUSTED_EDGE is configured. Other callers use the socket peer.
+Public requests retain the five-per-second IP budget. POSTs to the two
+Identity session and grant check routes use a separate IP budget of 128/s
+with a burst of 256 for concurrent journal checks. Identity checks the
+service credential before processing either request.
+
 The long-lived Shape of You edge resolves the replaceable `api` and `identity`
 Docker network aliases at runtime through Docker's embedded DNS. Shared nginx
 upstream zones update container addresses without requiring an edge restart,
@@ -226,6 +234,15 @@ The same root-owned API runtime handoff carries its browser-session signing key
 ring. The key ring is a protected staging secret, is never exposed to the
 static Web artifact, and lets the API verify a retained key during a bounded
 rotation overlap.
+
+API and Identity share a separate browser-session verification credential.
+Both services receive it in the protected runtime handoff. Reusing Identity
+requires the current runtime fingerprint and an unchanged credential.
+A full Identity update also requires an authenticated implicit-TLS relay
+and a sender. Only Identity receives mail credentials. Before migrations the
+candidate checks relay trust and authentication without sending a message.
+The [staging runbook](../operations/temporary-vm-deployment.md) covers
+initial setup and user impact.
 
 The versioned handoff also carries the optional Intervals.icu integration
 contract: client id, client secret, exact HTTPS redirect URI, integration

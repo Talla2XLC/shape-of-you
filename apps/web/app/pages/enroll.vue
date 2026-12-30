@@ -2,18 +2,19 @@
 import {
   consumeEnrollmentFragment,
   identityRedirectTarget,
-  identityRoute
 } from "~/lib/browser-security";
 import { createIdentityApi } from "~/lib/identity-api";
 import { userMessage } from "~/lib/user-message";
-import { registerPasskey } from "~/lib/webauthn";
+import { BrowserPasskeyError, registerPasskey } from "~/lib/webauthn";
 
+const { language, t } = useLanguage();
 const config = useRuntimeConfig();
 const identityOrigin = String(config.public.identityOrigin);
 const token = shallowRef<string | null>(null);
 const label = ref("");
 const busy = ref(false);
 const completed = ref(false);
+const rejected = ref(false);
 const message = ref("");
 
 onMounted(() => {
@@ -29,7 +30,7 @@ onMounted(() => {
     replaceUrl: (url) => window.history.replaceState(null, "", url)
   });
   if (!token.value) {
-    message.value = "This enrollment link is missing or invalid. Request a fresh link from the operator.";
+    message.value = t('thisEnrollmentLinkIsMissingOrInvalid');
   }
 });
 
@@ -41,53 +42,71 @@ async function enroll(): Promise<void> {
   try {
     await registerPasskey(createIdentityApi(), {
       bearer,
+      language: language.value,
       ...(label.value.trim() ? { label: label.value.trim() } : {})
     });
     completed.value = true;
-    message.value = "Your passkey is ready. Sign in to open security settings.";
+    message.value = t('yourPasskeyIsReadySignInTo');
+    token.value = null;
   } catch (error) {
     message.value = userMessage(error);
+    if (!(error instanceof BrowserPasskeyError && error.kind === "cancelled")) {
+      token.value = null;
+      rejected.value = true;
+    }
   } finally {
-    token.value = null;
     busy.value = false;
   }
 }
 
-const signInUrl = identityRoute(identityOrigin, "/sign-in");
+const { openJournal } = useJournalLinks();
+const signInUrl = computed(() => openJournal());
 </script>
 
 <template>
   <section class="auth-wrap">
     <div class="auth-card">
       <p class="eyebrow">
-        Private enrollment
+        {{ t('privateEnrollment') }}
       </p>
       <h1 class="auth-title">
-        Create your first passkey.
+        {{ t('createYourFirstPasskey') }}
       </h1>
       <p class="lede">
-        The one-time link has been removed from your address bar. Your browser
-        will now ask where to keep the passkey.
+        {{ t('theOneTimeLinkHasBeenRemoved') }}
       </p>
 
       <div
         v-if="token && !completed"
         class="field"
       >
-        <label for="passkey-label">Passkey name (optional)</label>
+        <label for="language">{{ t('language') }}</label>
+        <select
+          id="language"
+          v-model="language"
+          :disabled="busy"
+        >
+          <option value="en">
+            English
+          </option>
+          <option value="ru">
+            Русский
+          </option>
+        </select>
+        <label for="passkey-label">{{ t('passkeyNameOptional') }}</label>
         <input
           id="passkey-label"
           v-model="label"
           maxlength="200"
           autocomplete="off"
-          placeholder="Personal MacBook"
+          :placeholder="t('personalMacbook')"
         >
       </div>
 
       <ul class="step-list">
-        <li>The enrollment credential stays only in this tab.</li>
-        <li>Shape of You stores a public key, never your biometric data.</li>
-        <li>After enrollment, sign in with the passkey you created.</li>
+        <li>{{ t('theEnrollmentCredentialStaysOnlyInThis') }}</li>
+        <li>{{ t('shapeOfYouStoresAPublicKey') }}</li>
+        <li>{{ t('afterEnrollmentSignInWithThePasskey') }}</li>
       </ul>
 
       <StatusNotice
@@ -96,6 +115,9 @@ const signInUrl = identityRoute(identityOrigin, "/sign-in");
         :message="message"
       />
 
+      <p v-if="rejected">
+        {{ t('openYourInvitationAgainOrRequestA') }}
+      </p>
       <div class="button-row">
         <button
           v-if="!completed"
@@ -104,13 +126,13 @@ const signInUrl = identityRoute(identityOrigin, "/sign-in");
           :disabled="!token || busy"
           @click="enroll"
         >
-          {{ busy ? "Waiting for your passkey…" : "Create passkey" }}
+          {{ busy ? t('waitingForYourPasskey') : t('createPasskey') }}
         </button>
         <a
           v-else
           class="button"
           :href="signInUrl"
-        >Sign in</a>
+        >{{ t('signIn') }}</a>
       </div>
     </div>
   </section>

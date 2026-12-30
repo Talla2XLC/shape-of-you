@@ -74,11 +74,16 @@ Person context; only SourceReference-backed manual sessions use this filter.
 The authenticated `/progress` screen also presents a compact factual today
 card. That card is intentionally not part of the range overview: it performs
 one separate read through the existing daily projection contract for the
-browser's exact local date and IANA timezone. It shows the projection lifecycle,
-recorded Meal totals, WorkoutSession count, available Recovery evidence, and a
+saved Person timezone and local date, falling back to the device when unavailable. It displays the read timestamp,
+latest weight, recorded Meal totals, WorkoutSession count, Recovery evidence and a
 link to the canonical dated record. It does not calculate coaching advice or
 fall back to progress history when the projection is unavailable, stale, or
-superseded.
+superseded. Journal uses one bounded overview per displayed month through today.
+Period changes clear old points before fetching, and late responses cannot
+replace the current selection. Returning to the tab refreshes records. Evidence
+opens the corresponding journal date. Dated cards keep device nutrition
+separate from meal totals and include measurements, workouts, observations,
+notes and recommendation counts.
 
 `GET /v1/personal-insights?localDate=YYYY-MM-DD&timezone=Area%2FCity`
 composes current Person-scoped Weight, Training, Recovery, and DailyContextNote
@@ -111,6 +116,18 @@ V2 detail/history paths; completion counts exclude those facts. No Web timeline
 screen is provided by this phase.
 
 ## Evidence
+
+The opt-in journal benchmark uses a disposable PostgreSQL database. It creates
+2,190 synthetic meals across 365 dates and checks every daily total after
+each request. Run from the repository root with Docker available.
+
+```sh
+BENCHMARK_JOURNAL=1 pnpm --filter @shape-of-you/api exec vitest run --project integration test/progress-overview.integration.test.ts -t "measures synthetic journal history"
+```
+
+Each range has a warm-up and 30 measured, sequential Fastify requests. The
+durations cover the API and database, excluding network and browser rendering.
+There is no hardware-dependent latency requirement for CI.
 
 - Shared runtime schemas and OpenAPI route in `packages/contracts` and
   `apps/api/src/openapi.ts`.

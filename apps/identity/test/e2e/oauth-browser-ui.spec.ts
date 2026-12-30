@@ -16,6 +16,7 @@ import {
 const interactionCredential = "I".repeat(43);
 const csrfToken = "C".repeat(43);
 const session: OAuthBrowserSession = {
+  language: "en",
   accountId: "00000000-0000-4000-8000-000000000001",
   subject: "00000000-0000-4000-8000-000000000002",
   displayName: "Browser account",

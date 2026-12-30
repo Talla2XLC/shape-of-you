@@ -117,4 +117,4 @@ jobs:
       identity_schema_backward_compatible: false
       identity_oauth_clients_backward_compatible: false
       run_write_smoke: false
-    secrets: inherit
+    # The deployment job resolves named secrets from the staging environment.

@@ -1,6 +1,4 @@
-import { readCookie } from "./browser-security";
-
-const csrfCookieName = "__Host-shape_of_you_api_csrf";
+import { journalRequest } from "./session-scope";
 
 /** Browser-safe direct Garmin status; personal keys are write-only inputs. */
 export interface GarminPersonalStatus {
@@ -60,18 +58,7 @@ export function garminPersonalRequestMessage(error: unknown): string {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const csrf = init.method && init.method !== "GET" ? readCookie(document.cookie, csrfCookieName) : null;
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: {
-      accept: "application/json",
-      ...(init.body ? { "content-type": "application/json" } : {}),
-      ...(csrf ? { "x-csrf-token": csrf } : {}),
-      ...init.headers
-    }
-  });
+  const response = await journalRequest(path, init);
   if (!response.ok) throw new IntegrationApiError(response.status);
   return await response.json() as T;
 }

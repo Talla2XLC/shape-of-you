@@ -41,9 +41,39 @@ but cannot replace the typed outcome. This history is retained as evidence for
 future analysis without changing the current assessment, creating a workout or
 other completed fact, or automatically training or recalibrating the policy.
 
-The authenticated Web entry point is `/progress`. It shows factual trends for
+Web supports English and Russian. The Nuxt client uses paired interface
+messages in `apps/web/app/lib/ui-text.ts`. The locale helpers format counts
+and dates. The adapter dictionary translates known server messages and
+preserves unknown wording. Training comparisons use the API's two day counts.
+Initial passkey enrollment suggests the
+primary browser language, with English as the fallback. Existing accounts
+start in English. Settings opens the account profile directly. Choosing a language
+saves it immediately. An open journal picks up the new language without another
+sign-in. Light, dark and device appearance are local to the browser origin.
+Journal time zone is a shared Person preference used by the journal and Coach.
+A device change preserves it. Settings provides an explicit time zone selector.
+
+Security lists passkeys and browser sessions separately. Owners can end this
+session, a selected session or all browser sessions. Remote actions require
+fresh passkey verification. The journal checks access on each request and
+rechecks open views. A failed access check hides data and offers a retry.
+A refresh hint does not automatically submit or overwrite a form.
+
+A spare passkey allows normal sign-in. Without any passkeys, recovery requires
+a verified email code plus an authenticator code or a single-use backup code.
+Successful replacement retires previous passkeys, sessions, app grants and
+second factors while preserving the journal and language. Identity sends codes
+and security notices in the account language. Without a configured sender
+the interface marks email recovery unavailable. Users who previously set up
+only an authenticator should sign in with a passkey and verify their email
+before relying on recovery.
+
+The authenticated Web entry point is Today (`/progress`). It shows factual trends for
 the trailing week, month, or year, preserves missing data as gaps, and links
-only dates with current facts to the exact dated record.
+only dates with current facts from the overview to the exact dated record.
+Journal (`/journal`) loads one month at a time. Trends (`/trends`) groups
+the graph, its entries, observations and coverage. Coach (`/coach`) opens
+the existing API-resolved conversation in a separate tab.
 
 Progress also explains accumulated profile evidence separately for sleep, HRV,
 resting heart rate, Body Battery, Training, Weight, and Nutrition. It keeps
@@ -79,11 +109,12 @@ Safety position:
 
 ## Open questions
 
-- Additional personas, supported languages/regions, and the formal boundary
+- Additional personas, additional languages and regions, and the formal boundary
   between medicine, coaching, and wellness.
 
 ## Related material
 
+- [Account language](../../adr/20261228-store-web-language-in-identity.md)
 - [Vision](../vision/overview.md)
 - [Scope](scope.md)
 - [Domain overview](../domain/overview.md)

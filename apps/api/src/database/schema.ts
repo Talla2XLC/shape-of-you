@@ -4987,3 +4987,28 @@ export const bodyCompositionObservations = pgTable("body_composition_observation
  check("body_composition_observations_version_positive",sql`${t.version} > 0`),
  check("body_composition_observations_values_nonnegative",sql`(${t.bodyFatPercent} IS NULL OR (${t.bodyFatPercent} >= 0 AND ${t.bodyFatPercent} <= 100)) AND (${t.bodyWaterPercent} IS NULL OR (${t.bodyWaterPercent} >= 0 AND ${t.bodyWaterPercent} <= 100)) AND (${t.muscleMassKg} IS NULL OR (${t.muscleMassKg} >= 0 AND ${t.muscleMassKg} <= 700)) AND (${t.boneMassKg} IS NULL OR (${t.boneMassKg} >= 0 AND ${t.boneMassKg} <= 700)) AND (${t.bmi} IS NULL OR (${t.bmi} >= 0 AND ${t.bmi} <= 200))`)
 ]);
+
+/** One opaque browser handle bound to a verified Identity login and Person. */
+export const browserLogins = pgTable("browser_logins", {
+  digest: text("digest").primaryKey(),
+  csrfDigest: text("csrf_digest").notNull(),
+  issuer: text("issuer").notNull(),
+  client: text("client").notNull(),
+  subject: text("subject").notNull(),
+  sid: text("sid").notNull(),
+  personId: uuid("person_id").notNull().references(() => persons.id),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  closing: boolean("closing").default(false).notNull()
+}, table => [index("browser_logins_sid_idx").on(table.sid), index("browser_logins_expiry_idx").on(table.expiresAt)]);
+
+/** Latest committed journal change per Person, coalescing intermediate notifications. */
+export const journalRevisions = pgTable("journal_revisions", {
+  personId: uuid("person_id").primaryKey(),
+  revision: uuid("revision").notNull()
+});
+
+/** Replay receipts for verified Identity logout events. */
+export const browserLogoutReceipts = pgTable("browser_logout_receipts", {
+  eventId: uuid("event_id").primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull()
+});

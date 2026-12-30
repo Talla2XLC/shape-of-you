@@ -1,6 +1,4 @@
-import { readCookie } from "./browser-security";
-
-const csrfCookieName = "__Host-shape_of_you_api_csrf";
+import { journalRequest } from "./session-scope";
 
 /** Browser-visible subset of Person preferences used for day context. */
 export interface DailyAssessmentPreferences {
@@ -22,44 +20,57 @@ function browserTimezone(): string | null {
 async function requestPreferences(
   init: RequestInit = {}
 ): Promise<DailyAssessmentPreferences> {
-  const csrf = init.method && init.method !== "GET"
-    ? readCookie(document.cookie, csrfCookieName)
-    : null;
-  const response = await fetch("/api/v1/daily-assessment/preferences", {
-    ...init,
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: {
-      accept: "application/json",
-      ...(init.body ? { "content-type": "application/json" } : {}),
-      ...(csrf ? { "x-csrf-token": csrf } : {}),
-      ...init.headers
-    }
-  });
+  const response = await journalRequest("/api/v1/daily-assessment/preferences", init);
   if (!response.ok) throw Object.assign(new Error("Daily context preferences unavailable"), {
     status: response.status
   });
   return await response.json() as DailyAssessmentPreferences;
 }
 
-let bootstrap: Promise<void> | null = null;
-let bootstrapCompleted = false;
+let bootstrap: Promise<string | null> | null = null;
+let savedZone: string | null = null;
 
-/** Persists browser IANA timezone only when the Person has no day context yet. */
-export function ensureDailyAssessmentTimezone(): Promise<void> {
-  if (bootstrapCompleted) return Promise.resolve();
+/** Reads the persisted zone without bootstrapping a missing preference from this device. */
+export async function readCalendarTimezone(): Promise<string | null> {
+  const { timezone } = await requestPreferences();
+  if (timezone !== null) new Intl.DateTimeFormat("en", { timeZone: timezone });
+  return timezone;
+}
+
+/** Synchronizes the navigation cache only after the caller accepts the latest read. */
+export function acceptCalendarTimezone(timezone: string | null) {
+  savedZone = timezone;
+}
+
+/** Updates the shared day context only after explicit user selection. */
+export async function saveCalendarTimezone(timezone: string): Promise<string> {
+  const result = await requestPreferences({ method: "PUT", body: JSON.stringify({ timezone }) });
+  if (result.timezone !== timezone) throw new Error("Unconfirmed calendar timezone");
+  savedZone = result.timezone;
+  return savedZone;
+}
+
+/** Prefer the saved calendar context, bootstrapping from the device only when unset. */
+export function ensureDailyAssessmentTimezone(refresh = false): Promise<string | null> {
+  if (savedZone && !refresh) return Promise.resolve(savedZone);
   bootstrap ??= (async () => {
-    const timezone = browserTimezone();
-    if (timezone === null) return;
     const preferences = await requestPreferences();
-    if (preferences.timezone !== null) return;
-    await requestPreferences({
+    if (preferences.timezone !== null) return preferences.timezone;
+    const timezone = browserTimezone();
+    if (timezone === null) return null;
+    return (await requestPreferences({
       method: "PUT",
       body: JSON.stringify({ timezone, ifTimezoneUnset: true })
-    });
+    })).timezone;
   })().then(
-    () => { bootstrapCompleted = true; },
-    () => undefined
+    value => {
+      if (!value) return null;
+      new Intl.DateTimeFormat("en", { timeZone: value });
+      savedZone = value;
+      return value;
+    }
+  ).catch(
+    () => savedZone
   ).finally(() => { bootstrap = null; });
   return bootstrap;
 }

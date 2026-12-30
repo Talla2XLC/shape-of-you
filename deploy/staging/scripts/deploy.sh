@@ -291,7 +291,7 @@ pull_service certbot
 
 if [ "$identity_update_required" = true ]; then
   compose run --rm --no-deps identity node --input-type=module --eval \
-    "const c=(await import('./dist/config.js')).loadIdentityConfig(); const p=await import('./dist/authentication/totp.js'); p.parseTotpKeyRing(c.IDENTITY_TOTP_ACTIVE_KEY_ID ?? '', c.IDENTITY_TOTP_ENCRYPTION_KEYS ?? '');"
+    "const c=(await import('./dist/config.js')).loadIdentityConfig(); const p=await import('./dist/authentication/totp.js'); p.parseTotpKeyRing(c.IDENTITY_TOTP_ACTIVE_KEY_ID ?? '', c.IDENTITY_TOTP_ENCRYPTION_KEYS ?? ''); const mail=await import('./dist/authentication/recovery-mail.js'); await mail.verifyRecoveryMail(c);"
 fi
 
 if ! compose run --rm --no-deps --entrypoint sh certbot -c \

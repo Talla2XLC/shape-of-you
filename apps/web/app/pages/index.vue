@@ -4,7 +4,9 @@ import { nextDisclosureState } from "~/lib/disclosure";
 
 type SessionState = "active" | "checking" | "inactive" | "unavailable";
 
+const { language, t } = useLanguage();
 const sessionState = ref<SessionState>("checking");
+const recoverHref = new URL("/recover",useRuntimeConfig().public.identityOrigin).href;
 const signInHref = browserAuth.signInUrl("/progress");
 const passkeyExplanationExpanded = ref(false);
 
@@ -12,81 +14,74 @@ function togglePasskeyExplanation(): void {
   passkeyExplanationExpanded.value = nextDisclosureState(passkeyExplanationExpanded.value);
 }
 
-onMounted(async () => {
+onMounted(checkSession);
+async function checkSession() {
+  sessionState.value = "checking";
   try {
-    sessionState.value = await browserAuth.hasSession() ? "active" : "inactive";
+    sessionState.value = await browserAuth.hasSession(value => { language.value = value; }) ? "active" : "inactive";
   } catch {
     sessionState.value = "unavailable";
   }
-});
+}
 </script>
 
 <template>
-  <section class="hero">
-    <div>
+  <section class="auth-wrap">
+    <div class="auth-card">
       <p class="eyebrow">
-        Personal fitness, coherent over time
+        {{ t('yourFitnessJournal') }}
       </p>
-      <h1>Your signals.<br>One clear shape.</h1>
+      <h1>{{ t('moveAt') }}<br><em>{{ t('yourPace') }}</em></h1>
       <p class="lede">
-        Shape of You keeps the history behind your nutrition, training, body,
-        and recovery decisions intact—so the next choice has context.
+        {{ t('bringMealsWorkoutsAndRecoveryTogetherFollow') }}
       </p>
-      <div class="hero-actions">
-        <a
-          v-if="sessionState === 'active'"
-          class="button"
-          href="/progress"
-        >Open progress</a>
-        <a
-          v-else-if="sessionState === 'inactive'"
-          class="button"
-          :href="signInHref"
-        >Continue with a passkey</a>
-        <span
-          v-else
-          class="session-status"
-          role="status"
-        >{{ sessionState === "checking" ? "Checking your session…" : "Session status is temporarily unavailable." }}</span>
-        <button
-          class="quiet-link disclosure-trigger"
-          type="button"
-          aria-controls="passkey-explanation"
-          :aria-expanded="passkeyExplanationExpanded"
-          @click="togglePasskeyExplanation"
-        >
-          <span>{{ passkeyExplanationExpanded ? "Hide passkey details" : "Why passkeys?" }}</span>
-          <span
-            class="disclosure-indicator"
-            aria-hidden="true"
-          >{{ passkeyExplanationExpanded ? "−" : "+" }}</span>
-        </button>
-      </div>
+      <a
+        v-if="sessionState === 'active'"
+        class="button"
+        href="/progress"
+      >{{ t('openProgress') }}</a>
+      <a
+        v-else-if="sessionState === 'inactive'"
+        class="button"
+        :href="signInHref"
+      >{{ t('continueWithAPasskey') }}</a>
+      <p
+        v-else
+        role="status"
+      >
+        {{ sessionState === "checking" ? t('checkingYourSession') : t('sessionStatusIsTemporarilyUnavailable') }}
+      </p>
+      <p
+        v-if="sessionState === 'inactive'"
+        class="button-row"
+      >
+        <a :href="recoverHref">{{ t('lostKey') }}</a>
+      </p>
+      <button
+        v-if="sessionState === 'unavailable'"
+        type="button"
+        class="button"
+        @click="checkSession"
+      >
+        {{ t('tryAgain') }}
+      </button>
+      <button
+        class="disclosure-trigger"
+        type="button"
+        aria-controls="passkey-explanation"
+        :aria-expanded="passkeyExplanationExpanded"
+        @click="togglePasskeyExplanation"
+      >
+        {{ passkeyExplanationExpanded ? t('hidePasskeyDetails') : t('whyPasskeys') }}
+      </button>
+      <p
+        v-show="passkeyExplanationExpanded"
+        id="passkey-explanation"
+        role="region"
+        :aria-label="t('whyShapeOfYouUsesPasskeys')"
+      >
+        {{ t('useTheScreenLockOnYourDevice') }}
+      </p>
     </div>
-    <aside
-      id="privacy"
-      class="signal-card"
-      aria-label="Privacy promise"
-    >
-      <div
-        class="signal-orbit"
-        aria-hidden="true"
-      />
-      <div class="signal-copy">
-        <p class="eyebrow">
-          Built around your authority
-        </p>
-        <strong>No password to remember.</strong>
-        <span
-          v-show="passkeyExplanationExpanded"
-          id="passkey-explanation"
-          role="region"
-          aria-label="Why Shape of You uses passkeys"
-        >
-          Your passkey stays with your device. Shape of You keeps security and
-          fitness decisions behind clear, separate boundaries.
-        </span>
-      </div>
-    </aside>
   </section>
 </template>

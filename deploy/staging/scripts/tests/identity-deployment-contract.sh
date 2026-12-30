@@ -42,6 +42,7 @@ assert_not_contains() {
 
 assert_contains "$IDENTITY_COMPOSE" 'identity.staging.shape-of-you.ru'
 assert_contains "$IDENTITY_COMPOSE" '/etc/shape-of-you/staging/identity.env'
+assert_contains "$IDENTITY_COMPOSE" 'IDENTITY_TRUSTED_EDGE: edge'
 assert_contains "$IDENTITY_COMPOSE" 'identity_database_access'
 assert_contains "$IDENTITY_COMPOSE" 'identity-migrate:'
 assert_contains "$IDENTITY_COMPOSE" 'init: true'
@@ -73,6 +74,15 @@ assert_contains "$DEPLOY_WORKFLOW" 'STAGING_IDENTITY_CHATGPT_REDIRECT_URI'
 assert_contains "$DEPLOY_WORKFLOW" 'https://chatgpt.com/connector_platform_oauth_redirect'
 assert_contains "$DEPLOY_WORKFLOW" 'STAGING_IDENTITY_WEB_REDIRECT_URI'
 assert_contains "$DEPLOY_WORKFLOW" 'STAGING_API_BROWSER_SESSION_KEYS'
+assert_not_contains "$PROMOTE_WORKFLOW" 'secrets: inherit'
+assert_contains "$DEPLOY_WORKFLOW" 'secrets.STAGING_BROWSER_AUTH_SERVICE_KEY'
+assert_contains "$CONTROLLER" 'read_current_release_value BROWSER_AUTH_SERVICE_KEY'
+assert_contains "$CONTROLLER" 'Browser credential rotation requires a full Identity deployment.'
+assert_contains "$DEPLOY" 'verifyRecoveryMail'
+for field in HOST PORT FROM USER PASSWORD; do
+  assert_contains "$DEPLOY_WORKFLOW" "STAGING_IDENTITY_SMTP_$field"
+  assert_contains "$CONTROLLER" "IDENTITY_SMTP_$field="
+done
 assert_not_contains "$DEPLOY_WORKFLOW" 'STAGING_IDENTITY_OWNER_ACCOUNT_ID'
 assert_not_contains "$DEPLOY_WORKFLOW" 'IDENTITY_ACCESS_ACTION'
 assert_contains "$DEPLOY_WORKFLOW" 'DEPLOY_IDENTITY: ${{ inputs.deploy_identity }}'

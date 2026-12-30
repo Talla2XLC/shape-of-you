@@ -112,6 +112,10 @@ export const identityAccounts = pgTable(
     webauthnUserHandle: bytea("webauthn_user_handle").notNull(),
     displayName: varchar("display_name", { length: 200 }).notNull(),
     loginHandle: varchar("login_handle", { length: 64 }),
+    recoveryEmail: text("recovery_email").unique("account_recovery_email_unique"),
+    languageRevision: integer("language_revision").notNull().default(0),
+    recoveryRevision: integer("recovery_revision").notNull().default(0),
+    language: varchar("language", { length: 2, enum: ["en", "ru"] }).notNull().default("en"),
     status: identityAccountStatus("status").default("active").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .defaultNow()
@@ -122,6 +126,7 @@ export const identityAccounts = pgTable(
     disabledAt: timestamp("disabled_at", { withTimezone: true, mode: "date" })
   },
   (table) => [
+    check("identity_accounts_language_ck", sql`${table.language} IN ('en', 'ru')`),
     unique("identity_accounts_subject_uq").on(table.subject),
     unique("identity_accounts_webauthn_user_handle_uq").on(
       table.webauthnUserHandle
@@ -478,7 +483,8 @@ export const totpRecoverySessions = pgTable(
   {
     id: uuid("id").primaryKey(),
     accountId: uuid("account_id").notNull(),
-    totpCredentialId: uuid("totp_credential_id").notNull(),
+    totpCredentialId: uuid("totp_credential_id"),
+    verifiedEmail: boolean("verified_email").notNull().default(false),
     tokenHash: bytea("token_hash").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .defaultNow()
@@ -727,6 +733,7 @@ export const oauthSessions = pgTable(
     webauthnCredentialId: uuid("webauthn_credential_id"),
     credentialHash: bytea("credential_hash").notNull(),
     providerCredentialHash: bytea("provider_credential_hash"),
+    device: text("device"),
     csrfTokenHash: bytea("csrf_token_hash").notNull(),
     providerUid: varchar("provider_uid", { length: 200 }).notNull(),
     authenticatedAt: timestamp("authenticated_at", {
@@ -1389,3 +1396,33 @@ export const identitySecurityEvents = pgTable(
     )
   ]
 );
+
+/** Short-lived mailbox challenges and single-use passkey confirmations. */
+export const accountChecks = pgTable("account_checks", {
+  id: uuid("id").primaryKey(),
+  accountId: uuid("account_id").notNull().references(() => identityAccounts.id),
+  sessionId: uuid("session_id").references(() => oauthSessions.id),
+  purpose: text("purpose").notNull(),
+  address: text("address"),
+  proof: bytea("proof").notNull(),
+  revision: integer("revision").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  verified: boolean("verified").default(false).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull()
+}, table => [index("account_checks_owner_idx").on(table.accountId)]);
+
+/** Shared short-lived counters for recovery delivery and verification limits. */
+export const accountRateLimits = pgTable("account_rate_limits", {
+  bucket: bytea("bucket").primaryKey(),
+  attempts: integer("attempts").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull()
+});
+
+/** Durable logout destinations. Signed tokens are created only during delivery. */
+export const accountLogoutEvents = pgTable("account_logout_events", {
+  id: uuid("id").primaryKey(),
+  subject: uuid("subject").notNull(),
+  sid: text("sid").notNull(),
+  clientId: text("client_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull()
+});

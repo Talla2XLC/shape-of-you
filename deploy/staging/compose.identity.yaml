@@ -12,6 +12,7 @@ services:
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
+      IDENTITY_TRUSTED_EDGE: edge
       PORT: 3000
       IDENTITY_PUBLIC_ORIGIN: https://identity.staging.shape-of-you.ru
       WEBAUTHN_RP_ID: identity.staging.shape-of-you.ru

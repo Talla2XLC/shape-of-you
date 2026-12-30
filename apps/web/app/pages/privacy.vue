@@ -7,7 +7,9 @@ import {
 } from "~/lib/recovery-privacy";
 import { userMessage } from "~/lib/user-message";
 
-definePageMeta({ middleware: "api-session" });
+
+const { t, locale, translate } = useLanguage();
+definePageMeta({ middleware: "api-session", key: route => route.fullPath });
 
 const route = useRoute();
 const connections = ref<readonly RecoveryConnectionSummary[]>([]);
@@ -17,26 +19,48 @@ const busy = ref(false);
 const loading = ref(true);
 const message = ref("");
 
-onMounted(async () => {
-  try {
-    const requestId = typeof route.query.erasureRequestId === "string"
-      ? route.query.erasureRequestId
-      : null;
-    const [connectionResult, requestResult] = await Promise.all([
-      recoveryPrivacyApi.listConnections(),
-      requestId ? recoveryPrivacyApi.getErasureRequest(requestId) : Promise.resolve(null)
-    ]);
-    connections.value = connectionResult.items;
-    erasure.value = requestResult;
-  } catch (error) {
-    message.value = userMessage(error);
-  } finally {
-    loading.value = false;
-  }
+const listError = ref(false);
+const requestError = ref(false);
+
+async function refresh() {
+  const requestId = route.query.erasureRequestId;
+  loading.value = true;
+  confirmedConnectionId.value = null;
+  message.value = "";
+  const [list, request] = await Promise.allSettled([
+    recoveryPrivacyApi.listConnections(),
+    typeof requestId === "string" && requestId
+      ? recoveryPrivacyApi.getErasureRequest(requestId) : null
+  ]);
+  listError.value = list.status === "rejected";
+  requestError.value = request.status === "rejected";
+  connections.value = list.status === "fulfilled" ? list.value.items : [];
+  erasure.value = request.status === "fulfilled" ? request.value : null;
+  loading.value = false;
+}
+
+let disposed = false;
+let timer: number | undefined;
+watch(erasure, result => {
+  window.clearTimeout(timer);
+  if (!result || result.status === "completed") return;
+  timer = window.setTimeout(async () => {
+    try {
+      const current = await recoveryPrivacyApi.getErasureRequest(result.id);
+      if (!disposed) erasure.value = current;
+    } catch {
+      if (!disposed) requestError.value = true;
+    }
+  }, 10000);
 });
+onBeforeUnmount(() => {
+  disposed = true;
+  window.clearTimeout(timer);
+});
+onMounted(refresh);
 
 async function eraseConnection(connection: RecoveryConnectionSummary): Promise<void> {
-  if (confirmedConnectionId.value !== connection.id) return;
+  if (busy.value || requestError.value || confirmedConnectionId.value !== connection.id) return;
   busy.value = true;
   message.value = "";
   try {
@@ -49,11 +73,11 @@ async function eraseConnection(connection: RecoveryConnectionSummary): Promise<v
 }
 
 function formatDate(value: string | null): string {
-  if (!value) return "Not completed yet";
+  if (!value) return t('notCompletedYet');
   const date = new Date(value);
   return Number.isNaN(date.getTime())
-    ? "Unknown time"
-    : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+    ? t('unknownTime')
+    : new Intl.DateTimeFormat(locale.value, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 </script>
 
@@ -61,15 +85,13 @@ function formatDate(value: string | null): string {
   <section>
     <div class="security-heading">
       <p class="eyebrow">
-        Privacy
+        {{ t('privacy') }}
       </p>
       <h1 class="auth-title">
-        Your wearable data.
+        {{ t('yourWearableData') }}
       </h1>
       <p class="lede">
-        Disconnecting stops new collection. Erasing permanently removes the
-        selected connection's imported observations and every derived Recovery
-        or Coaching result that depends on them.
+        {{ t('disconnectingStopsNewCollectionErasingPermanentlyRemoves') }}
       </p>
       <StatusNotice
         v-if="message"
@@ -77,29 +99,53 @@ function formatDate(value: string | null): string {
         :message="message"
       />
       <StatusNotice
-        v-if="erasure"
-        kind="success"
+        v-if="erasure && !requestError"
+        :kind="erasure.status === 'completed' ? 'success' : 'info'"
         :message="erasure.status === 'completed'
-          ? `Erasure completed ${formatDate(erasure.completedAt)}.`
-          : 'The connection is blocked now. Permanent erasure is processing safely.'"
+          ? t('erasureCompleted') + formatDate(erasure.completedAt) + '.'
+          : t('theConnectionIsBlockedErasureIsIn')"
       />
     </div>
 
+    <div
+      v-if="!loading && (listError || requestError)"
+      class="panel"
+    >
+      <p
+        v-if="listError"
+        role="alert"
+      >
+        {{ t('couldNotLoadYourWearableConnections') }}
+      </p>
+      <p
+        v-if="requestError"
+        role="alert"
+      >
+        {{ t('couldNotConfirmTheErasureStatusCheck') }}
+      </p>
+      <button
+        class="button"
+        type="button"
+        @click="refresh"
+      >
+        {{ t('tryAgain') }}
+      </button>
+    </div>
     <p
       v-if="loading"
       class="empty-state"
       role="status"
     >
-      Loading privacy state…
+      {{ t('loadingPrivacyState') }}
     </p>
     <p
-      v-else-if="connections.length === 0"
+      v-else-if="!listError && !requestError && connections.length === 0"
       class="empty-state"
     >
-      No wearable connections.
+      {{ t('noWearableConnections') }}
     </p>
     <div
-      v-else
+      v-else-if="!listError"
       class="security-grid"
     >
       <article
@@ -108,25 +154,23 @@ function formatDate(value: string | null): string {
         class="management-card"
       >
         <p class="eyebrow">
-          Wearable connection
+          {{ t('wearableConnection') }}
         </p>
-        <h2>{{ recoveryConnectionLabels(connection).label }}</h2>
+        <h2>{{ translate(recoveryConnectionLabels(connection).label) }}</h2>
         <p class="item-meta">
-          {{ recoveryConnectionLabels(connection).provider }} · Connected
+          {{ translate(recoveryConnectionLabels(connection).provider) }} {{ connection.status === "active" ? t('connected') : t('disconnectedOriginallyConnected') }}
           {{ formatDate(connection.connectedAt) }}
         </p>
         <p
-          v-if="connection.erasureRequestedAt"
+          v-if="connection.erasureRequestedAt || erasure?.connectionId === connection.id"
           class="empty-state"
           role="status"
         >
-          Erasure requested {{ formatDate(connection.erasureRequestedAt) }}.
-          This connection is already blocked.
+          {{ t('erasureRequested') }} {{ formatDate(connection.erasureRequestedAt ?? erasure?.requestedAt ?? null) }}{{ t('thisConnectionIsAlreadyBlocked') }}
         </p>
-        <template v-else>
+        <template v-else-if="!requestError">
           <div class="privacy-warning">
-            This cannot be undone. Manual reports that were not collected through
-            this connection stay in your profile.
+            {{ t('thisCannotBeUndoneManualReportsThat') }}
           </div>
           <label class="privacy-confirmation">
             <input
@@ -135,7 +179,7 @@ function formatDate(value: string | null): string {
               :disabled="busy"
               @change="confirmedConnectionId = confirmedConnectionId === connection.id ? null : connection.id"
             >
-            I understand that this connection's wearable history will be erased.
+            {{ t('iUnderstandThatThisConnectionSWearable') }}
           </label>
           <button
             class="button button-danger compact-button"
@@ -143,7 +187,7 @@ function formatDate(value: string | null): string {
             :disabled="busy || confirmedConnectionId !== connection.id"
             @click="eraseConnection(connection)"
           >
-            Confirm with passkey and erase
+            {{ t('confirmWithPasskeyAndErase') }}
           </button>
         </template>
       </article>

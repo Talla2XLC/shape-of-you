@@ -1,3 +1,4 @@
+import { createBrowserSessions } from "./browser-auth/session-store.js";
 import { ConnectedProviderRepository } from "./storage/connected-provider-repository.js";
 import { ConnectedProviderDataService } from "./connected-provider-data/connected-provider-data.service.js";
 import "reflect-metadata";
@@ -281,6 +282,13 @@ export async function buildApp(
     personContext instanceof RequestPersonContext &&
     options.config.PERSON_CONTEXT_MODE === "authenticated"
       ? new BrowserAuth({
+          sessions: createBrowserSessions(database!.pool, {
+            issuer: options.config.IDENTITY_OAUTH_ISSUER!,
+            client: options.config.API_BROWSER_OAUTH_CLIENT_ID!,
+            keys: options.config.API_BROWSER_SESSION_KEYS!.split(",").map(key => key.trim()).filter(Boolean),
+            serviceKey: options.config.BROWSER_AUTH_SERVICE_KEY,
+            resolve: identitySubjectMappings.resolveAuthorizedPersons.bind(identitySubjectMappings)
+          }),
           origin: options.config.API_BROWSER_ORIGIN!,
           issuer: options.config.IDENTITY_OAUTH_ISSUER!,
           jwksUri: options.config.IDENTITY_OAUTH_JWKS_URI!,
@@ -362,7 +370,17 @@ export async function buildApp(
         options.config.IDENTITY_OAUTH_RESOURCE,
         new IdentitySubjectMappingRepository(database),
         undefined,
-        deniedIdentityKids
+        deniedIdentityKids,
+        async (subject,grant)=>{
+          const url=new URL("/v1/internal/grant",options.config.IDENTITY_OAUTH_ISSUER!);
+          const key=options.config.BROWSER_AUTH_SERVICE_KEY;
+          if(!key || url.protocol!=="https:") throw new Error("Grant authority unavailable");
+          const response=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(3000),
+            headers:{"content-type":"application/json",authorization:"Bearer "+key},
+            body:JSON.stringify({subject,grant})});
+          if(!response.ok)throw new Error("Grant authority unavailable");
+          return (await response.json() as {active?:boolean}).active===true;
+        }
       ),
       personContext,
       services: {

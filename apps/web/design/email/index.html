@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Shape of You · Письма</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; color:#341f32; background:#f1ede8; font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif }
+  h1,h2,h3,p { margin:0 }
+  button { font:inherit; color:inherit; border:none; background:none; cursor:pointer }
+  button:focus-visible { outline:3px solid #a23d26; outline-offset:3px }
+  svg { flex:none; vertical-align:middle }
+  .toolbar { background:#fffdfa; border-bottom:1px solid #ddd4cc }
+  .tools { max-width:1256px; margin:auto; padding:20px 28px; display:flex; flex-wrap:wrap; gap:16px; align-items:center }
+  h1 { font-size:17px; font-weight:650; letter-spacing:-.35px; margin-right:auto }
+  h1 svg { color:#bc4325; margin-right:6px }
+  .options { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
+  [role=group] { display:flex; flex-wrap:wrap; border-radius:14px; background:#f5f0ea; padding:4px; gap:2px }
+  button { font-size:14px; line-height:1.2; border-radius:10px; padding:10px 13px; font-weight:550 }
+  button:hover { background:#eae0da }
+  button[aria-pressed=true] { color:#fffdfa; background:#341f32 }
+  .art[aria-pressed=true] { color:#92301a; background:#ffdfcd }
+  .tabs { display:flex; flex-wrap:wrap; gap:5px; padding:20px 16px 6px; justify-content:center }
+  .tabs button { color:#67515e; border-radius:30px; min-height:40px }
+  .tabs button[aria-pressed=true] { background:#fffdfa; color:#aa371f; box-shadow:0 1px 5px #33152812 }
+  .tabs b { font:600 12px/1 ui-monospace,monospace; margin-right:6px }
+  .gallery { --width:572px; display:grid; grid-template-columns:repeat(2,minmax(0,var(--width))); justify-content:center; padding:28px 32px 36px; gap:32px; margin:auto }
+  .gallery.mobile { --width:390px }
+  .gallery.single { grid-template-columns:minmax(0,var(--width)) }
+  figure { display:flex; flex-direction:column; min-width:0; margin:0; container-type:inline-size }
+  figcaption { font-size:14px; line-height:1.4; color:#6c5d65; padding:0 6px 15px; display:flex; align-items:baseline; gap:10px }
+  figcaption span { margin-left:auto; text-align:right }
+  figcaption b { font-weight:600; color:#372230 }
+  figcaption i { font:600 12px/1.3 ui-monospace,monospace; color:#aa371f }
+  .review { max-width:730px; margin:0 auto 36px; font-size:14px; color:#695761; padding:0 22px; text-align:center }
+  .review strong { color:#341f32 }
+  .hint { margin-top:12px; font-size:13px }
+  .sr { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
+  @media(max-width:940px) {
+    .gallery { padding:23px 14px; gap:26px; grid-template-columns:minmax(0,var(--width)) }
+    .tools { padding:16px; gap:12px }
+    .tabs { padding:12px 8px 0; gap:2px }
+    button { padding:10px; font-size:13px }
+  }
+  @media(max-width:560px) {
+    .gallery { padding-inline:0 }
+    figcaption { padding-inline:16px }
+    .tools { padding:14px 12px }
+    .options { gap:6px }
+    .tabs button { font-size:12px; padding:8px }
+    .tabs b { margin-right:4px }
+  }
+
+  /* Letter canvas. All essential information stays in text. */
+  article {
+    --ink:#341f32; --paper:#fffdfa; --body:#513f4c; --muted:#716168; --rule:#e8dfd8;
+    --tint:#ffe7d7; --tone:#9b321d; --gutter:40px;
+    background:var(--paper); color:var(--ink); border-radius:26px; overflow:hidden;
+    box-shadow:0 5px 20px #361b2c0a,0 1px 3px #361b2c0d; display:flex; flex:1; flex-direction:column;
+  }
+  article.dark {
+    --paper:#2a212c; --ink:#fff5ee; --body:#ecdee3; --muted:#cebbc8; --rule:#50404f;
+    --tint:#51302c; --tone:#ffad90; color-scheme:dark;
+  }
+  .changed { --tint:#eee8fb; --tone:#5b3a83 }
+  .dark.changed { --tint:#413254; --tone:#ddc7ff }
+  .replaced { --tint:#e2efe3; --tone:#2c634b }
+  .dark.replaced { --tint:#263e39; --tone:#a5e4c4 }
+  .head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:29px 0 24px; margin:0 var(--gutter); border-bottom:1px solid var(--rule) }
+  .wordmark { display:block; width:175px; height:auto }
+  .fallback { font-size:20px; letter-spacing:-.7px; font-style:italic; font-weight:800 }
+  .category { display:flex; gap:6px; align-items:center; font-size:13px; font-weight:550; color:var(--muted) }
+  .content { padding:28px var(--gutter) 32px }
+  h2 { font:400 37px/1.1 Georgia,"Times New Roman",serif; letter-spacing:-1.25px; text-wrap:balance }
+  .lead { margin-top:14px; font-size:17px; line-height:1.48; color:var(--body); text-wrap:pretty }
+  .callout { background:var(--tint); border-radius:18px; margin:23px 0; color:var(--tone) }
+  .challenge { text-align:center; padding:18px 10px 19px }
+  .digits { display:inline-block; font:650 46px/1.1 ui-monospace,"SFMono-Regular",Consolas,monospace; letter-spacing:.135em; padding-left:.135em; color:var(--ink); user-select:all }
+  .digits span { margin-left:.24em }
+  .expiry { margin-top:8px; display:flex; align-items:center; justify-content:center; gap:6px; font-size:14px; font-weight:600 }
+  .action { display:flex; gap:15px; padding:21px }
+  .action svg { margin-top:1px }
+  h3 { font-size:17px; line-height:1.35; font-weight:650; margin-bottom:5px }
+  .action p { color:var(--ink); font-size:16px; line-height:1.45; text-wrap:pretty }
+  .advice { color:var(--muted); font-size:15px; line-height:1.5; text-wrap:pretty }
+  .advice strong { color:var(--ink); font-weight:600 }
+  .scene { margin-top:auto; display:block; width:100%; aspect-ratio:3.63; object-fit:cover; object-position:50% 77% }
+  .dark .scene { filter:brightness(.86) saturate(1.13) }
+  @container (max-width:485px) {
+    article { --gutter:24px; border-radius:20px }
+    .head { padding:24px 0 20px }
+    .wordmark { width:150px }
+    .category { font-size:12px; gap:4px }
+    .content { padding-block:23px 26px }
+    h2 { font-size:31px; letter-spacing:-1px }
+    .lead { font-size:16px; margin-top:12px }
+    .callout { margin:20px 0; border-radius:16px }
+    .digits { font-size:38px }
+    .advice { font-size:14px }
+    .action { padding:18px 16px; gap:10px }
+    .action p { font-size:15px }
+    .action svg { width:21px }
+    h3 { font-size:16px }
+    .scene { aspect-ratio:3.1 }
+  }
+  @container (max-width:359px) {
+    article { --gutter:17px }
+    .wordmark { width:130px }
+    .digits { font-size:33px }
+    h2 { font-size:28px }
+    .category svg { display:none }
+    .action { display:block }
+    .action svg { display:none }
+    .fallback { font-size:16px }
+  }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="tools">
+    <h1></h1>
+    <div id="language" role="group"></div>
+    <div class="options">
+      <div id="theme" role="group"></div>
+      <div id="size" role="group"></div>
+      <button class="art" type="button"></button>
+    </div>
+  </div>
+</header>
+<main>
+  <nav class="tabs"></nav>
+  <div class="sr" role="status"></div>
+  <section class="gallery"></section>
+  <footer class="review"></footer>
+</main>
+<script>
+  // Offline design review only. The sample numbers are placeholders.
+  const samples = ['123456', '654321'];
+  const names = ['enroll', 'recover', 'changed', 'replaced'];
+  const logo = { light: '../../public/brand/logo-light.svg', dark: '../../public/brand/logo-dark.svg' };
+  const panorama = '../../app/assets/illustrations/track.webp';
+  const copy = {
+    ru: {
+      title:'Письма Shape of You', language:'Язык', theme:'Тема', size:'Ширина письма',
+      themes:['Обе темы','Светлая','Тёмная'], sizes:['Компьютер','Телефон'],
+      scenario:'Сценарий', tabs:['Почта','Восстановление','Настройки','Новый ключ'],
+      art:'Без картинок', security:'Безопасность', expiry:'Код действует 10 минут',
+      secret:'Никому не сообщайте код.', ignore:'Если вы его не запрашивали, просто удалите письмо.',
+      unexpected:'Это были не вы?', subject:'Тема письма', snippet:'Строка предпросмотра',
+      hint:'Макет для согласования. Все цифры вымышлены. Письма не отправляются.',
+      messages:[
+        {
+          subject:'Подтвердите почту для восстановления',
+          snippet:'Введите код в настройках Shape of You. Он действует 10 минут.',
+          title:'Подтвердите почту',
+          lead:'Введите код в настройках Shape of You, чтобы подтвердить адрес для восстановления доступа.'
+        },{
+          subject:'Код для восстановления доступа',
+          snippet:'Вам также понадобится код из приложения или резервный код.',
+          title:'Восстановление доступа',
+          lead:'Введите код в Shape of You. Затем укажите код из приложения-аутентификатора или резервный код.'
+        },{
+          subject:'Изменились настройки восстановления',
+          snippet:'Проверьте способы восстановления доступа в разделе «Безопасность».',
+          title:'Настройки изменились',
+          lead:'В вашем аккаунте Shape of You обновлены настройки восстановления доступа.',
+          action:'Проверьте способы восстановления',
+          detail:'В Shape of You откройте «Настройки» → «Безопасность» → «Восстановление доступа».',
+          advice:'Сразу завершите незнакомые сеансы и удалите чужие ключи в разделе «Безопасность».'
+        },{
+          subject:'После восстановления создан новый ключ доступа',
+          snippet:'Прежние ключи больше не работают. Настройте восстановление заново.',
+          title:'Создан новый ключ доступа',
+          lead:'Доступ к Shape of You восстановлен. Прежние ключи больше не работают. Все старые сеансы завершены.',
+          action:'Настройте восстановление заново',
+          detail:'Войдите с новым ключом. Подключите приложение-аутентификатор или создайте новые резервные коды.',
+          advice:'Сразу смените пароль от почты и завершите незнакомые сеансы в почтовом сервисе.'
+        }
+      ]
+    },
+    en: {
+      title:'Shape of You emails', language:'Language', theme:'Theme', size:'Email width',
+      themes:['Both themes','Light','Dark'], sizes:['Desktop','Phone'],
+      scenario:'Scenario', tabs:['Email','Recovery','Settings','New passkey'],
+      art:'Hide images', security:'Security', expiry:'Code expires in 10 minutes',
+      secret:'Never share this code.', ignore:'If you didn’t request it, you can delete this email.',
+      unexpected:'Didn’t make this change?', subject:'Subject', snippet:'Preview text',
+      hint:'Design preview only. The numbers are examples. No emails are sent.',
+      messages:[
+        {
+          subject:'Confirm your recovery email',
+          snippet:'Enter the code in Shape of You settings within 10 minutes.',
+          title:'Confirm your email',
+          lead:'Enter this code in your Shape of You settings to use this email address for account recovery.'
+        },{
+          subject:'Your account recovery code',
+          snippet:'You’ll also need an authenticator code or a backup code.',
+          title:'Recover your account',
+          lead:'Enter this code on the Shape of You recovery screen. You’ll also need a code from your authenticator app or a backup code.'
+        },{
+          subject:'Your recovery settings have changed',
+          snippet:'Review your account recovery options under Security.',
+          title:'Recovery settings changed',
+          lead:'The recovery options for your Shape of You account have been updated.',
+          action:'Check your recovery options',
+          detail:'In Shape of You, open Settings → Security → Account recovery.',
+          advice:'Go to Security right away. End unfamiliar sessions and remove any passkeys you don’t recognize.'
+        },{
+          subject:'A new passkey was created after account recovery',
+          snippet:'Your previous passkeys no longer work. Set up recovery again.',
+          title:'New passkey created',
+          lead:'Your Shape of You account was recovered. Your old passkeys no longer work and all previous sessions have ended.',
+          action:'Set up recovery again',
+          detail:'Sign in with your new passkey. Connect an authenticator app or generate new backup codes.',
+          advice:'Change your email password immediately and sign out of any unfamiliar sessions with your email provider.'
+        }
+      ]
+    }
+  };
+  const paths = {
+    envelope:'M3 5h18v14H3z M3 6l9 7 9-7',
+    shield:'M12 2c2 2 5 3 8 3v6q0 7-8 11-8-4-8-11V5q5 0 8-3Z M8.5 11.5l2.5 2.6 4.8-5',
+    clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3.5 2',
+    changed:'M3 6h9m5 0h4M3 17h4m5 0h9M17 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M12 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+    replaced:'M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3v-2h2z M16 7h.01'
+  };
+  function icon(key, size=18) {
+    return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[key]+'"/></svg>';
+  }
+  const state = { language:0, theme:0, size:0, scenario:0, hidden:false };
+  const $ = selector => document.querySelector(selector);
+  function letter(i, theme) {
+    const t = state.language ? copy.en : copy.ru;
+    const m = t.messages[i];
+    const digits = samples[i];
+    const wordmark = '<img class="wordmark" alt="Shape of You" src="'+logo[theme]+'">';
+    const art = '<img class="scene" alt="" src="'+panorama+'">';
+    const header = '<div class="head">'+(state.hidden ? '<span class="fallback">Shape of You</span>' : wordmark)+
+      '<span class="category">'+(state.hidden ? '' : icon('shield',17))+t.security+'</span></div>';
+    const block = digits
+      ? '<div class="callout challenge"><div class="digits">'+digits.slice(0,3)+'<span>'+digits.slice(3)+'</span></div>'+
+          '<p class="expiry">'+(state.hidden ? '' : icon('clock',16))+t.expiry+'</p></div>'
+      : '<div class="callout action">'+(state.hidden ? '' : icon(names[i],24))+'<div><h3>'+m.action+'</h3><p>'+m.detail+'</p></div></div>';
+    const note = '<p class="advice"><strong>'+(digits ? t.secret : t.unexpected)+'</strong> '+(digits ? t.ignore : m.advice)+'</p>';
+    return '<figure><figcaption><i>0'+(i+1)+'</i><b>'+t.tabs[i]+'</b><span>'+t.themes[theme==='light'?1:2]+'</span></figcaption>'+
+      '<article class="'+names[i]+' '+theme+'">'+header+'<div class="content"><h2>'+m.title+'</h2><p class="lead">'+m.lead+'</p>'+
+      block+note+'</div>'+(state.hidden ? '' : art)+'</article></figure>';
+  }
+  function group(selector,key,labels,t) {
+    const container = $(selector);
+    container.setAttribute('aria-label',t[key]);
+    labels.forEach((label,i)=>{
+      if (!container.children[i]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        if (key==='language') button.lang = i===0 ? 'ru' : 'en';
+        button.onclick = () => { state[key]=i; render() };
+        container.append(button);
+      }
+      const button = container.children[i];
+      button.innerHTML = (key==='scenario' ? '<b>0'+(i+1)+'</b>' : '') + label;
+      button.setAttribute('aria-pressed',state[key]===i);
+    });
+  }
+  function render() {
+    const lang = state.language ? 'en' : 'ru';
+    const t = copy[lang];
+    document.documentElement.lang = lang;
+    document.title = t.title;
+    $('h1').innerHTML = icon('envelope',22)+t.title;
+    group('#language','language',['RU','EN'],t);
+    group('#theme','theme',t.themes,t);
+    group('#size','size',t.sizes,t);
+    group('.tabs','scenario',t.tabs,t);
+    $('.art').textContent = t.art;
+    $('.art').setAttribute('aria-pressed',state.hidden);
+    const themes = state.theme ? [state.theme===1?'light':'dark'] : ['light','dark'];
+    $('.gallery').className = 'gallery'+(state.size?' mobile':'')+(state.theme?' single':'');
+    $('.gallery').setAttribute('aria-label',t.title);
+    $('.gallery').innerHTML = themes.map(theme=>letter(state.scenario,theme)).join('');
+    const m = t.messages[state.scenario];
+    $('.sr').textContent = [m.subject,t.themes[state.theme],t.sizes[state.size]].join(' · ');
+    $('.review').innerHTML = '<p><strong>'+t.subject+'</strong> · '+m.subject+'</p><p><strong>'+t.snippet+'</strong> · '+m.snippet+'</p><p class="hint">'+t.hint+'</p>';
+  }
+  $('.art').onclick = () => { state.hidden=!state.hidden; render() };
+  render();
+</script>
+</body>
+</html>

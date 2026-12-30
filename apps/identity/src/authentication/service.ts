@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import type { RecoveryMailer } from "./recovery-mail.js";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 
 import type {
   AuthenticationResponseJSON,
@@ -77,7 +78,7 @@ interface RegistrationAuthority {
 }
 
 interface SessionAuthority {
-  readonly account: AccountRow;
+  readonly account: AccountRow & { language: "en" | "ru" };
   readonly sessionId: string;
   readonly credentialId: string | null;
   readonly providerUid: string;
@@ -91,6 +92,7 @@ export interface OAuthBrowserSession {
   readonly accountId: string;
   readonly subject: string;
   readonly displayName: string;
+  readonly language: "en" | "ru";
   readonly sessionId: string;
   readonly providerUid: string;
   readonly authenticatedAt: Date;
@@ -121,6 +123,7 @@ export interface AccountBootstrapResult {
 
 /** Request authority supplied to registration endpoints. */
 export interface RegistrationRequestAuthority {
+  readonly confirmation?: string | undefined;
   readonly authorization?: string | undefined;
   readonly cookie?: string | undefined;
   readonly csrfToken?: string | undefined;
@@ -133,9 +136,10 @@ export class IdentityAuthenticationService {
     private readonly adapter: WebAuthnAdapter,
     private readonly config: Pick<
       IdentityConfig,
-      "IDENTITY_PUBLIC_ORIGIN" | "WEBAUTHN_RP_ID" | "WEBAUTHN_RP_NAME"
+      "IDENTITY_OAUTH_RESOURCE" | "IDENTITY_PUBLIC_ORIGIN" | "WEBAUTHN_RP_ID" | "WEBAUTHN_RP_NAME"
     >,
-    private readonly totpKeyRing?: TotpKeyRing
+    private readonly totpKeyRing?: TotpKeyRing,
+    private readonly mail?: RecoveryMailer
   ) {}
 
   /** Creates an account and its first short-lived enrollment token atomically. */
@@ -250,9 +254,13 @@ export class IdentityAuthenticationService {
     readonly authority: RegistrationRequestAuthority;
     readonly challengeId: string;
     readonly label?: string | undefined;
+    readonly language?: "en" | "ru" | undefined;
     readonly response: RegistrationResponseJSON;
   }): Promise<Readonly<Record<string, unknown>>> {
     const authority = await this.resolveRegistrationAuthority(input.authority);
+    if (input.language !== undefined && authority.enrollmentId === null) {
+      throw new IdentityAuthenticationError(400, "invalid_language_change", "Use profile settings");
+    }
     const label = input.label?.trim() || null;
     if (label !== null && label.length > 200) {
       throw new IdentityAuthenticationError(400, "invalid_label", "Passkey label is too long");
@@ -278,18 +286,23 @@ export class IdentityAuthenticationService {
     } catch {
       throw new IdentityAuthenticationError(400, "invalid_webauthn_response", "Passkey verification failed");
     }
+    let recovered: { recovery_email: string; language: "en" | "ru" } | undefined;
     const credentialRowId = randomUUID();
     const now = new Date();
     const client = await this.pool.connect();
     try {
       await client.query("begin");
       await this.requireActiveAccount(client, authority.account.id);
+      if(authority.sessionId){
+        const current=await client.query("select id from oauth_sessions where id=$1 and account_id=$2 and revoked_at is null and expires_at>clock_timestamp() for update",[authority.sessionId,authority.account.id]);
+        this.requireSingleRow(current,()=>this.denied());
+      }
       await this.consumeChallenge(client, challenge.id, now);
       if (authority.recoverySessionId !== null) {
         const recovery = await client.query(
           `update totp_recovery_sessions r
               set completed_at = $3
-            where r.id = $1 and r.account_id = $2
+            where r.id = $1 and r.account_id = $2 and r.verified_email
               and r.completed_at is null and r.invalidated_at is null
               and r.expires_at >= $3
               and exists (
@@ -313,6 +326,10 @@ export class IdentityAuthenticationService {
           [authority.enrollmentId, now]
         );
         this.requireSingleRow(consumed, () => this.denied());
+        await client.query(
+          "update identity_accounts set language = $2, updated_at = $3 where id = $1",
+          [authority.account.id, input.language ?? "en", now]
+        );
       }
       await client.query(
         `insert into webauthn_credentials
@@ -342,7 +359,18 @@ export class IdentityAuthenticationService {
         correlationId: challenge.id
       });
       if (authority.recoverySessionId !== null) {
-        await this.revokeAccountSessions(client, authority.account.id, now);
+        const owner=authority.account.id;
+        await this.revokeAccountSessions(client,owner,now);
+        await this.invalidateRecovery(client,owner);
+        await client.query("update webauthn_credentials set revoked_at=clock_timestamp() where account_id=$1 and id<>$2 and revoked_at is null",[owner,credentialRowId]);
+        await client.query("update totp_credentials set revoked_at=clock_timestamp() where account_id=$1 and revoked_at is null",[owner]);
+        await client.query("update recovery_code_batches set invalidated_at=clock_timestamp() where account_id=$1 and invalidated_at is null",[owner]);
+        await client.query("update oauth_grants set revoked_at=clock_timestamp() where account_id=$1 and revoked_at is null",[owner]);
+        await client.query("update initial_passkey_enrollments set invalidated_at=clock_timestamp() where account_id=$1 and consumed_at is null and invalidated_at is null",[owner]);
+        const changed = await client.query<{ recovery_email: string; language: "en" | "ru" }>(
+          "update identity_accounts set recovery_revision=recovery_revision+1 where id=$1 returning recovery_email, language", [owner]
+        );
+        recovered = changed.rows[0];
         await this.insertSecurityEvent(client, {
           eventType: "passkey_recovery_completed",
           actorKind: "anonymous",
@@ -351,6 +379,7 @@ export class IdentityAuthenticationService {
         });
       }
       await client.query("commit");
+      if (recovered?.recovery_email) void this.mail?.(recovered.recovery_email, "replaced", undefined, recovered.language).catch(() => undefined);
     } catch (error) {
       await client.query("rollback");
       throw error;
@@ -387,6 +416,8 @@ export class IdentityAuthenticationService {
   /** Verifies a passkey assertion and creates or recovers a sliding browser session. */
   async verifyAuthentication(input: {
     readonly challengeId: string;
+    readonly device?: string | undefined;
+    readonly confirmation?: { session: SessionAuthority; purpose: string };
     readonly oauthInteractionCredential?: string | undefined;
     readonly response: AuthenticationResponseJSON;
   }): Promise<{
@@ -454,6 +485,19 @@ export class IdentityAuthenticationService {
           where id = $1 and revoked_at is null`,
         [row.credential_row_id, verified.counter, verified.backedUp, now]
       );
+      if (input.confirmation) {
+        const { session, purpose } = input.confirmation;
+        if (session.account.id !== row.id) throw this.denied();
+        const token = createOpaqueToken();
+        const result = await client.query(
+          `update account_checks set verified=true, proof=$5
+            where id=$1 and session_id=$2 and account_id=$3 and purpose=$4
+              and expires_at>now() and not verified returning id`,
+          [challenge.id, session.sessionId, row.id, "confirm:"+purpose, hashBearerValue(token)]);
+        this.requireSingleRow(result, () => this.denied());
+        await client.query("commit");
+        return { body:{ confirmation:token },cookie:"",csrfCookie:"" };
+      }
       if (input.oauthInteractionCredential) {
         sessionId = await this.recoverOAuthConsentSession(client, {
           accountId: row.id,
@@ -484,6 +528,7 @@ export class IdentityAuthenticationService {
           ]
         );
       }
+      if (input.device) await client.query("update oauth_sessions set device=$1 where id=$2",[input.device,sessionId]);
       await this.insertSecurityEvent(client, {
         eventType: "passkey_authentication",
         actorKind: "account",
@@ -510,6 +555,78 @@ export class IdentityAuthenticationService {
     };
   }
 
+  /** Binds a new passkey challenge to a single operation on the current account. */
+  async beginConfirmation(authority: RegistrationRequestAuthority, purpose: string) {
+    const session = await this.resolveSessionAuthority(authority,true);
+    await this.rate("confirm:"+session.account.id,40);
+    await this.pool.query("delete from account_checks where expires_at<=now()");
+    const options = await this.createAuthenticationOptions();
+    await this.pool.query(`insert into account_checks(id,session_id,account_id,purpose,proof,revision,expires_at)
+      select $1,$2,id,$4,$5,recovery_revision,now()+interval '3 minutes' from identity_accounts where id=$3`,
+      [options.challengeId,session.sessionId,session.account.id,"confirm:"+purpose,hashBearerValue(createOpaqueToken())]);
+    return options;
+  }
+
+  /** Uses the existing WebAuthn verifier without opening another login. */
+  async confirmAction(authority: RegistrationRequestAuthority, purpose:string, challengeId:string, response:AuthenticationResponseJSON) {
+    const session=await this.resolveSessionAuthority(authority,true);
+    return (await this.verifyAuthentication({challengeId,response,confirmation:{session,purpose}})).body;
+  }
+
+  private async confirmed(session:SessionAuthority, authority:RegistrationRequestAuthority, purpose:string) {
+    if (!authority.confirmation) throw this.denied();
+    const accepted=await this.pool.query(`delete from account_checks c using identity_accounts a
+      where c.session_id=$1 and c.account_id=$2 and c.purpose=$3 and c.proof=$4 and c.verified
+        and c.expires_at>now() and a.id=c.account_id and c.revision=a.recovery_revision returning c.id`,
+      [session.sessionId,session.account.id,"confirm:"+purpose,hashBearerValue(authority.confirmation)]);
+    this.requireSingleRow(accepted,()=>this.denied());
+  }
+
+  /** Checks grant revocation for already issued external access tokens. */
+  async grantActive(subject:string,grant:string) {
+    const result=await this.pool.query(`select g.id from oauth_grants g
+      join identity_accounts a on a.id=g.account_id join oauth_clients c on c.id=g.client_id
+      where g.id=$1 and g.account_id=$2 and g.revoked_at is null and (g.expires_at is null or g.expires_at>now())
+        and a.status='active' and c.status='active'`,[grant,subject]);
+    return {active:result.rowCount===1};
+  }
+
+  /** Service-only, non-sliding authorization and idempotent sign-out for a verified OIDC binding. */
+  async browserStatus(input:{client:string;subject:string;sid:string;close:boolean}) {
+    if (!this.config.IDENTITY_OAUTH_RESOURCE) throw this.denied();
+    const callback = new URL("/api/browser-auth/callback",this.config.IDENTITY_OAUTH_RESOURCE).href;
+    const client=await this.pool.connect();
+    try {
+      await client.query("begin");
+      const {rows:[row]} = await client.query<{id:string;language:string;revision:number}>(`
+        select s.id,a.language,a.language_revision as revision
+        from oauth_sessions s join identity_accounts a on a.id=s.account_id
+        join oauth_session_authorizations b on b.session_id=s.id and b.account_id=s.account_id
+        join oauth_clients c on c.id=b.client_id
+        join oauth_client_redirect_uris r on r.client_id=c.id
+        join oauth_grants g on g.id=b.grant_id and g.client_id=b.client_id and g.account_id=s.account_id
+        where s.provider_uid=$1 and s.account_id=$2 and c.id=$3 and r.redirect_uri=$4
+          and c.status='active' and a.status='active' and s.expires_at>now() and s.revoked_at is null
+          and b.revoked_at is null and g.revoked_at is null and (g.expires_at is null or g.expires_at>now())
+          ${input.close?"for update of s":""}`, [input.sid,input.subject,input.client,callback]);
+      if(row && input.close) {
+        const now=new Date();
+        await client.query("update oauth_sessions set revoked_at=$1 where id=$2",[now,row.id]);
+        await this.revokeSessionDependents(client,input.subject,[row.id],now);
+        await this.insertSecurityEvent(client,{eventType:"oauth_session_revoked",actorKind:"account",actorAccountId:input.subject,accountId:input.subject,sessionId:row.id,correlationId:randomUUID()});
+      }
+      await client.query("commit");
+      return row && !input.close ? {active:true,language:row.language,revision:row.revision} : {active:false};
+    } catch(error){ await client.query("rollback");throw error; }
+    finally {client.release();}
+  }
+
+  /** Reads the signed-in account only. Invalid or expired sessions are denied. */
+  async currentProfile(authority: RegistrationRequestAuthority) {
+    const { account } = await this.resolveSessionAuthority(authority, false, false);
+    return { displayName: account.display_name, language: account.language };
+  }
+
   /** Lists active passkeys for the authenticated account. */
   async listPasskeys(authority: RegistrationRequestAuthority) {
     const session = await this.resolveSessionAuthority(authority, false);
@@ -522,6 +639,21 @@ export class IdentityAuthenticationService {
       [session.account.id]
     );
     return { passkeys: result.rows, currentCredentialId: session.credentialId };
+  }
+
+  /** Updates only the current Identity account, with session-bound CSRF verification. */
+  async setLanguage(authority: RegistrationRequestAuthority, language: "en" | "ru") {
+    const session = await this.resolveSessionAuthority(authority, true);
+    const result = await this.pool.query(
+      "update identity_accounts set language = $2, language_revision=language_revision+1, updated_at = now() where id = $1 and status = 'active' returning id",
+      [session.account.id, language]
+    );
+    this.requireSingleRow(result, () => this.denied());
+    const resource = this.config.IDENTITY_OAUTH_RESOURCE;
+    return {
+      language,
+      signInUrl: resource ? new URL("/api/browser-auth/sign-in?returnTo=%2Fprogress", resource).href : null
+    };
   }
 
   /** Renames one active passkey owned by the authenticated account. */
@@ -580,9 +712,6 @@ export class IdentityAuthenticationService {
            where exists (
              select 1 from webauthn_credentials
               where account_id = $1 and revoked_at is null and id <> $2
-           ) or exists (
-             select 1 from totp_credentials
-              where account_id = $1 and verified_at is not null and revoked_at is null
            )`,
         [session.account.id, credentialId]
       );
@@ -614,7 +743,7 @@ export class IdentityAuthenticationService {
   async listSessions(authority: RegistrationRequestAuthority) {
     const session = await this.resolveSessionAuthority(authority, false);
     const result = await this.pool.query(
-      `select id, webauthn_credential_id as "credentialId",
+      `select id, device, webauthn_credential_id as "credentialId",
               authenticated_at as "authenticatedAt",
               last_activity_at as "lastActivityAt", expires_at as "expiresAt"
          from oauth_sessions
@@ -630,23 +759,38 @@ export class IdentityAuthenticationService {
     };
   }
 
-  /** Revokes one browser session owned by the authenticated account. */
+  /** Ends owned sessions. A freshly authorized retry never emits duplicate logout events. */
   async revokeSession(authority: RegistrationRequestAuthority, sessionId: string) {
     const session = await this.resolveSessionAuthority(authority, true);
+    if (sessionId !== session.sessionId) await this.confirmed(session, authority, "logout:"+sessionId);
     const now = new Date();
     const client = await this.pool.connect();
     try {
       await client.query("begin");
+      await this.requireActiveAccount(client,session.account.id);
+      if (sessionId === "all") {
+        await this.revokeAccountSessions(client,session.account.id,now);
+        await this.insertSecurityEvent(client,{ eventType:"oauth_session_revoked",actorKind:"account",actorAccountId:session.account.id,accountId:session.account.id,sessionId:session.sessionId,correlationId:randomUUID() });
+        await client.query("commit");
+        return {revoked:true,currentSessionRevoked:true};
+      }
       const revoked = await client.query(
         `update oauth_sessions set revoked_at = $3
           where id = $1 and account_id = $2 and revoked_at is null
         returning id`,
         [sessionId, session.account.id, now]
       );
-      this.requireSingleRow(
-        revoked,
-        () => new IdentityAuthenticationError(404, "session_not_found", "Session not found")
-      );
+      if (revoked.rowCount === 0) {
+        const ended = await client.query(
+          "select 1 from oauth_sessions where id = $1 and account_id = $2 and revoked_at is not null",
+          [sessionId, session.account.id]
+        );
+        this.requireSingleRow(ended, () =>
+          new IdentityAuthenticationError(404, "session_not_found", "Session not found")
+        );
+        await client.query("commit");
+        return { revoked: true, currentSessionRevoked: session.sessionId === sessionId };
+      }
       await this.revokeSessionDependents(client, session.account.id, [sessionId], now);
       await this.insertSecurityEvent(client, {
         eventType: "oauth_session_revoked",
@@ -779,10 +923,11 @@ export class IdentityAuthenticationService {
   }
 
   /** Starts authenticated TOTP enrollment and returns its setup URI once. */
-  async createTotpSetup(authority: RegistrationRequestAuthority, loginHandle: string) {
+  async createTotpSetup(authority: RegistrationRequestAuthority, loginHandle?: string) {
     const keyRing = this.requireTotpKeyRing();
     const session = await this.resolveSessionAuthority(authority, true);
-    const normalizedHandle = loginHandle.trim().toLowerCase();
+    await this.confirmed(session,authority,"totp");
+    const normalizedHandle = loginHandle?.trim().toLowerCase() ?? session.account.id;
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(normalizedHandle)) {
       throw new IdentityAuthenticationError(400, "invalid_login_handle", "Login handle is invalid");
     }
@@ -793,7 +938,9 @@ export class IdentityAuthenticationService {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
-      await client.query(`update identity_accounts set login_handle = $2, updated_at = $3 where id = $1`, [session.account.id, normalizedHandle, now]);
+      await this.requireActiveAccount(client,session.account.id);
+      const eligible=await client.query("select 1 from identity_accounts where id=$1 and recovery_email is not null",[session.account.id]);
+      this.requireSingleRow(eligible,()=>this.denied());
       await client.query(`update totp_credentials set revoked_at = $2 where account_id = $1 and verified_at is null and revoked_at is null`, [session.account.id, now]);
       await client.query(
         `insert into totp_credentials
@@ -820,6 +967,7 @@ export class IdentityAuthenticationService {
   async confirmTotpSetup(authority: RegistrationRequestAuthority, code: string) {
     const keyRing = this.requireTotpKeyRing();
     const session = await this.resolveSessionAuthority(authority, true);
+    await this.rate("totp-setup:"+session.account.id,10);
     const row = await this.getTotpCredential(session.account.id, false);
     const now = new Date();
     const step = verifyTotpCode(this.decryptTotp(row, keyRing), code, now, null);
@@ -832,11 +980,13 @@ export class IdentityAuthenticationService {
       const activated = await client.query(
         `update totp_credentials
             set verified_at = $3, last_accepted_step = $4
-          where id = $1 and account_id = $2 and verified_at is null and revoked_at is null
+          where id = $1 and account_id = $2 and verified_at is null and revoked_at is null and created_at>now()-interval '10 minutes'
         returning id`,
         [row.id, session.account.id, now, step]
       );
       this.requireSingleRow(activated, () => this.denied());
+      await this.invalidateRecovery(client,session.account.id);
+      await client.query("update identity_accounts set recovery_revision=recovery_revision+1 where id=$1",[session.account.id]);
       await this.insertSecurityEvent(client, {
         eventType: "totp_factor_enrolled",
         actorKind: "account",
@@ -855,64 +1005,183 @@ export class IdentityAuthenticationService {
     }
   }
 
-  /** Exchanges a valid TOTP code for a narrow replacement-passkey authority. */
-  async startTotpRecovery(loginHandle: string, code: string) {
-    const keyRing = this.requireTotpKeyRing();
-    const normalizedHandle = loginHandle.trim().toLowerCase();
-    const result = await this.pool.query<TotpRow>(
-      `select t.*
-         from totp_credentials t
-         join identity_accounts a on a.id = t.account_id
-        where a.login_handle = $1 and a.status = 'active'
-          and t.verified_at is not null and t.revoked_at is null`,
-      [normalizedHandle]
-    );
-    const row = result.rows[0];
-    const now = new Date();
-    if (!row || (row.locked_until && row.locked_until > now)) throw this.denied();
-    let step: number | null = null;
-    try {
-      step = verifyTotpCode(this.decryptTotp(row, keyRing), code, now, row.last_accepted_step === null ? null : Number(row.last_accepted_step));
-    } catch {
-      throw this.denied();
+  /** Returns only masked recovery state to the authenticated owner. */
+  async recoveryState(authority:RegistrationRequestAuthority) {
+    const {account}=await this.resolveSessionAuthority(authority,false);
+    const {rows:[row]}=await this.pool.query<{address:string|null;totp:boolean;remaining:number}>(`
+      select recovery_email as address,
+       exists(select 1 from totp_credentials where account_id=$1 and verified_at is not null and revoked_at is null) as totp,
+       (select count(*)::int from recovery_codes c join recovery_code_batches b on c.batch_id=b.id
+        where c.account_id=$1 and c.used_at is null and b.invalidated_at is null and (b.expires_at is null or b.expires_at>now())) as remaining
+      from identity_accounts where id=$1`,[account.id]);
+    if(!row) throw this.denied();
+    return {available:!!this.mail, address:row.address?.replace(/^(.).*@/u,"$1•••@") ?? null,
+      totp:row.totp,remaining:row.remaining};
+  }
+
+  private async rate(bucket:string,maximum:number) {
+    const {rows:[row]}=await this.pool.query<{attempts:number}>(`
+      insert into account_rate_limits(bucket,attempts,expires_at) values ($1,1,now()+interval '15 minutes')
+      on conflict(bucket) do update set
+        attempts=case when account_rate_limits.expires_at<=now() then 1 else account_rate_limits.attempts+1 end,
+        expires_at=case when account_rate_limits.expires_at<=now() then excluded.expires_at else account_rate_limits.expires_at end
+      returning attempts`,[hashBearerValue(bucket)]);
+    if(!row || row.attempts>maximum) throw new IdentityAuthenticationError(429,"try_later","Please try later");
+  }
+
+  /** Issues indistinguishable email challenges. A registration proof never authorizes sign-in. */
+  async sendEmail(address:string, source:string, authority?:RegistrationRequestAuthority) {
+    if(!this.mail) throw new IdentityAuthenticationError(503,"mail_unavailable","Email unavailable");
+    const session=authority?await this.resolveSessionAuthority(authority,true):null;
+    if(session && authority) await this.confirmed(session,authority,"email");
+    await this.rate("total-mail",500);
+    await this.rate("source:"+source,30);
+    await this.rate("mail:"+address,5);
+    if(session) await this.rate("setup:"+session.account.id,5);
+    const id=randomUUID(), nonce=createOpaqueToken();
+    const code=randomInt(1_000_000).toString().padStart(6,"0");
+    await this.pool.query("delete from account_checks where expires_at<=now()");
+    await this.pool.query("delete from account_rate_limits where expires_at<=now()");
+    const inserted=await this.pool.query<{ language: "en" | "ru" }>(`
+      with issued as (
+      insert into account_checks(id,account_id,session_id,purpose,address,proof,revision,expires_at)
+      select $1,id,$2,$3,$4,$5,recovery_revision,now()+interval '10 minutes'
+      from identity_accounts where status='active' and
+        (($6::uuid is not null and id=$6) or ($6 is null and recovery_email=$4)) returning account_id
+      ) select a.language from issued join identity_accounts a on a.id=issued.account_id`,
+      [id,session?.sessionId??null,session?"enroll":"recover",address,hashBearerValue(nonce+code),session?.account.id??null]);
+    if (inserted.rows[0]) {
+      const send = this.mail(address, session ? "enroll" : "recover", code, inserted.rows[0].language);
+      if (session) {
+        try { await send; }
+        catch {
+          await this.pool.query("delete from account_checks where id=$1 and not verified", [id]);
+          throw new IdentityAuthenticationError(503, "mail_unavailable", "Email unavailable");
+        }
+      } else void send.catch(() => undefined);
     }
-    if (step === null) {
-      await this.recordTotpFailure(row, now);
-      throw this.denied();
-    }
-    const token = createOpaqueToken();
-    const recoverySessionId = randomUUID();
-    const expiresAt = new Date(now.getTime() + totpRecoveryLifetimeMs);
-    const client = await this.pool.connect();
-    try {
+    return {id,nonce};
+  }
+
+  /** Consumes the email proof. The returned ticket is restricted to one second-factor attempt series. */
+  async verifyEmail(input:{id:string;nonce:string;code:string},authority?:RegistrationRequestAuthority) {
+    const session=authority?await this.resolveSessionAuthority(authority,true):null;
+    const {rows:[row]}=await this.pool.query<{account_id:string;address:string;proof:Buffer;revision:number}>(`
+      update account_checks set attempts=attempts+1 where id=$1 and purpose=$2 and session_id is not distinct from $3
+      and not verified and attempts<5 and expires_at>now() returning account_id,address,proof,revision`,
+      [input.id,session?"enroll":"recover",session?.sessionId??null]);
+    if(!row || !bearerValueMatches(input.nonce+input.code,row.proof)) throw this.denied();
+    const client=await this.pool.connect();
+    const ticket=createOpaqueToken();
+    try{
       await client.query("begin");
-      const accepted = await client.query(
-        `update totp_credentials
-            set last_accepted_step = $3, failed_attempts = 0,
-                attempt_window_started_at = null, locked_until = null
-          where id = $1 and account_id = $2 and revoked_at is null
-            and (locked_until is null or locked_until <= $4)
-            and (last_accepted_step is null or last_accepted_step < $3)
-        returning id`,
-        [row.id, row.account_id, step, now]
-      );
-      this.requireSingleRow(accepted, () => this.denied());
-      await client.query(`update totp_recovery_sessions set invalidated_at = $2 where account_id = $1 and completed_at is null and invalidated_at is null`, [row.account_id, now]);
-      await client.query(
-        `insert into totp_recovery_sessions
-           (id, account_id, totp_credential_id, token_hash, created_at, expires_at)
-         values ($1, $2, $3, $4, $5, $6)`,
-        [recoverySessionId, row.account_id, row.id, hashBearerValue(token), now, expiresAt]
-      );
-      await this.insertSecurityEvent(client, { eventType: "totp_recovery_started", actorKind: "anonymous", accountId: row.account_id, correlationId: recoverySessionId });
+      await this.requireActiveAccount(client,row.account_id);
+      const {rows:[account]}=await client.query<{recovery_email:string|null}>(
+        "select recovery_email from identity_accounts where id=$1 and recovery_revision=$2",[row.account_id,row.revision]);
+      if(!account || (session && session.account.id!==row.account_id)) throw this.denied();
+      const proof=await client.query(`update account_checks set verified=true,proof=$2,attempts=0
+        where id=$1 and expires_at>now() and not verified returning id`,[input.id,hashBearerValue(ticket)]);
+      this.requireSingleRow(proof,()=>this.denied());
+      if(session){
+        await client.query("update identity_accounts set recovery_email=$2,recovery_revision=recovery_revision+1 where id=$1",[row.account_id,row.address]);
+        await this.invalidateRecovery(client,row.account_id);
+      }
       await client.query("commit");
-      return { recoveryToken: token, expiresAt: expiresAt.toISOString() };
-    } catch (error) {
+      if(session && account.recovery_email && account.recovery_email!==row.address) {
+        void this.mail?.(account.recovery_email, "changed", undefined, session.account.language).catch(() => undefined);
+        void this.mail?.(row.address, "changed", undefined, session.account.language).catch(() => undefined);
+      }
+      return session?{verified:true}:{verified:true,ticket};
+    }catch(error){
       await client.query("rollback");
+      if((error as {code?:string}).code==="23505") throw new IdentityAuthenticationError(409,"address_unavailable","Address unavailable");
       throw error;
-    } finally {
-      client.release();
+    }finally{client.release();}
+  }
+
+  private async invalidateRecovery(client:PoolClient,accountId:string) {
+    await client.query("delete from account_checks where account_id=$1",[accountId]);
+    await client.query(`update totp_recovery_sessions set invalidated_at=clock_timestamp()
+      where account_id=$1 and completed_at is null and invalidated_at is null`,[accountId]);
+  }
+
+  /** Rotates a batch atomically or disables all recovery methods. Plain codes are returned once. */
+  async manageRecovery(authority:RegistrationRequestAuthority,action:"codes"|"disable"){
+    const session=await this.resolveSessionAuthority(authority,true);
+    await this.confirmed(session,authority,action);
+    const id=session.account.id;
+    const client=await this.pool.connect();
+    try{
+      await client.query("begin");
+      await this.requireActiveAccount(client,id);
+      const {rows:[account]}=await client.query<{recovery_email:string|null}>("select recovery_email from identity_accounts where id=$1",[id]);
+      if(!account || (!account.recovery_email && action==="codes")) throw this.denied();
+      await client.query("update recovery_code_batches set invalidated_at=clock_timestamp() where account_id=$1 and invalidated_at is null",[id]);
+      await this.invalidateRecovery(client,id);
+      const codes:string[]=[];
+      if(action==="codes"){
+        const batch=randomUUID();
+        await client.query("insert into recovery_code_batches(id,account_id) values ($1,$2)",[batch,id]);
+        for(let i=0;i<4;i++){
+          const code=randomBytes(16).toString("hex");
+          codes.push(code);
+          await client.query("insert into recovery_codes(id,batch_id,account_id,code_hash) values ($1,$2,$3,$4)",[randomUUID(),batch,id,hashBearerValue(code)]);
+        }
+      }else{
+        await client.query("update identity_accounts set recovery_email=null where id=$1",[id]);
+        await client.query("update totp_credentials set revoked_at=clock_timestamp() where account_id=$1 and revoked_at is null",[id]);
+      }
+      await client.query("update identity_accounts set recovery_revision=recovery_revision+1 where id=$1",[id]);
+      await client.query("commit");
+      if (account.recovery_email) void this.mail?.(account.recovery_email, "changed", undefined, session.account.language).catch(() => undefined);
+      return {codes};
+    }catch(error){await client.query("rollback");throw error;}finally{client.release();}
+  }
+
+  /** Requires two proofs on the same unexpired attempt. Issues a narrow, single-use registration bearer. */
+  async completeRecovery(input:{id:string;ticket:string;code:string;method:"backup"|"totp"}){
+    const {rows:[claim]}=await this.pool.query<{account_id:string;revision:number}>(`
+      update account_checks set attempts=attempts+1 where id=$1 and proof=$2 and purpose='recover'
+        and verified and attempts<5 and expires_at>now() returning account_id,revision`,
+      [input.id,hashBearerValue(input.ticket)]);
+    if(!claim) throw this.denied();
+    const id=claim.account_id;
+    await this.rate("proof:"+id,10);
+    const now=new Date();
+    let factor:string|null=null, step:number|null=null;
+    if(input.method==="totp"){
+      const row=await this.getTotpCredential(id,true);
+      if(row.locked_until && row.locked_until>now)throw this.denied();
+      step=verifyTotpCode(this.decryptTotp(row,this.requireTotpKeyRing()),input.code,now,
+        row.last_accepted_step===null?null:Number(row.last_accepted_step));
+      if(step===null){await this.recordTotpFailure(row,now);throw this.denied();}
+      factor=row.id;
     }
+    const client=await this.pool.connect();
+    try{
+      await client.query("begin");
+      await this.requireActiveAccount(client,id);
+      const attempt=await client.query(`delete from account_checks c using identity_accounts a
+        where c.id=$1 and c.account_id=a.id and a.id=$2 and c.revision=a.recovery_revision
+          and c.address=a.recovery_email and c.expires_at>clock_timestamp() and c.verified returning c.id`,[input.id,id]);
+      this.requireSingleRow(attempt,()=>this.denied());
+      const accepted=factor
+        ?await client.query(`update totp_credentials set last_accepted_step=$3,failed_attempts=0,locked_until=null,attempt_window_started_at=null
+           where account_id=$1 and id=$2 and revoked_at is null and verified_at is not null
+             and (locked_until is null or locked_until<=now()) and (last_accepted_step is null or last_accepted_step<$3) returning id`,[id,factor,step])
+        :await client.query(`update recovery_codes c set used_at=clock_timestamp() from recovery_code_batches b
+           where c.account_id=$1 and c.code_hash=$2 and c.used_at is null and c.batch_id=b.id and b.invalidated_at is null
+             and (b.expires_at is null or b.expires_at>now()) returning c.id`,[id,hashBearerValue(input.code.trim().toLowerCase())]);
+      this.requireSingleRow(accepted,()=>this.denied());
+      await this.invalidateRecovery(client,id);
+      const token=createOpaqueToken(), recoveryId=randomUUID();
+      const expiresAt=new Date(now.getTime()+totpRecoveryLifetimeMs);
+      await client.query(`insert into totp_recovery_sessions(id,account_id,totp_credential_id,verified_email,token_hash,created_at,expires_at)
+        values ($1,$2,$3,true,$4,$5,$6)`,[recoveryId,id,factor,hashBearerValue(token),now,expiresAt]);
+      await this.insertSecurityEvent(client,{eventType:"totp_recovery_started",actorKind:"anonymous",accountId:id,correlationId:recoveryId});
+      await client.query("commit");
+      return {recoveryToken:token,expiresAt:expiresAt.toISOString()};
+    }catch(error){await client.query("rollback");throw error;}finally{client.release();}
   }
 
   private async resolveRegistrationAuthority(
@@ -946,7 +1215,7 @@ export class IdentityAuthenticationService {
                 r.id as recovery_session_id
            from totp_recovery_sessions r
            join identity_accounts a on a.id = r.account_id
-          where r.token_hash = $1 and r.completed_at is null
+          where r.token_hash = $1 and r.verified_email and r.completed_at is null
             and r.invalidated_at is null and r.expires_at >= now()
             and a.status = 'active'`,
         [hashBearerValue(bearer)]
@@ -971,12 +1240,14 @@ export class IdentityAuthenticationService {
 
   private async resolveSessionAuthority(
     input: RegistrationRequestAuthority,
-    requireCsrf: boolean
+    requireCsrf: boolean,
+    touch=true
   ): Promise<SessionAuthority> {
     const sessionToken = this.readCookie(input.cookie, identitySessionCookieName);
     if (!sessionToken || (requireCsrf && !input.csrfToken)) throw this.denied();
     const result = await this.pool.query<
       AccountRow & {
+        language: "en" | "ru";
         acr: string;
         amr: string[];
         authenticated_at: Date;
@@ -986,7 +1257,7 @@ export class IdentityAuthenticationService {
         webauthn_credential_id: string | null;
       }
     >(
-      `select a.id, a.subject, a.webauthn_user_handle, a.display_name,
+      `select a.id, a.subject, a.webauthn_user_handle, a.display_name, a.language,
               s.id as session_id, s.csrf_token_hash, s.webauthn_credential_id,
               s.provider_uid, s.authenticated_at, s.acr, s.amr
          from oauth_sessions s
@@ -1003,18 +1274,20 @@ export class IdentityAuthenticationService {
     ) {
       throw this.denied();
     }
-    const now = new Date();
-    const touched = await this.pool.query(
-      `update oauth_sessions
-          set last_activity_at = $2, expires_at = $3
-        where id = $1 and revoked_at is null and expires_at >= $2
-          and exists (
-            select 1 from identity_accounts a
-             where a.id = oauth_sessions.account_id and a.status = 'active'
-          )`,
-      [row.session_id, now, new Date(now.getTime() + sessionIdleLifetimeMs)]
-    );
-    if (touched.rowCount !== 1) throw this.denied();
+    if (touch) {
+      const now = new Date();
+      const touched = await this.pool.query(
+        `update oauth_sessions
+            set last_activity_at = $2, expires_at = $3
+          where id = $1 and revoked_at is null and expires_at >= $2
+            and exists (
+              select 1 from identity_accounts a
+               where a.id = oauth_sessions.account_id and a.status = 'active'
+            )`,
+        [row.session_id, now, new Date(now.getTime() + sessionIdleLifetimeMs)]
+      );
+      if (touched.rowCount !== 1) throw this.denied();
+    }
     return {
       account: row,
       sessionId: row.session_id,
@@ -1031,6 +1304,7 @@ export class IdentityAuthenticationService {
       accountId: session.account.id,
       subject: session.account.subject,
       displayName: session.account.display_name,
+      language: session.account.language,
       sessionId: session.sessionId,
       providerUid: session.providerUid,
       authenticatedAt: session.authenticatedAt,

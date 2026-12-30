@@ -2,10 +2,10 @@
 id: "decisions-20260806-use-totp-for-emergency-passkey-recovery"
 kind: adr
 title: "Use TOTP for emergency passkey recovery"
-status: accepted
+status: superseded
 date: 2026-08-06
 supersedes: []
-superseded_by: null
+superseded_by: account-recovery-with-independent-proofs
 tags:
   - "authentication"
   - "identity"

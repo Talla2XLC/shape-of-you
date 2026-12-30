@@ -1,6 +1,9 @@
 # DreamTeam mutable local state
 .dreamteam/
 
+# Local chat attachments
+/.codex-attachments/
+
 # IDE and operating system
 .idea/
 *.iml

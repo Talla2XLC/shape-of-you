@@ -1,6 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
@@ -53,7 +51,7 @@ for (const lifecycle of ["active", "degraded"] as const) {
       expect(layout.cardGap).toBeGreaterThanOrEqual(24);
       expect(layout.detailsGap).toBeGreaterThanOrEqual(16);
       expect(layout.overflow).toBe(false);
-      await page.screenshot({ path: join(tmpdir(), `task0184-connections-${lifecycle}-${width}.png`), fullPage: true });
+      await page.screenshot({ path: test.info().outputPath(`task0184-connections-${lifecycle}-${width}.png`), fullPage: true });
     }
     await page.clock.fastForward(30_000);
     expect(legacyRequests).toEqual([]);
@@ -99,7 +97,7 @@ test("a new user connects an empty Garmin account with one submit and no browser
   await expect(field).toHaveAttribute("autocomplete", "off");
   await expect(card.getByRole("link", { name: "Create a personal API key in Garmin" })).toHaveAttribute("rel", "noreferrer noopener");
   await expect(page.locator("main")).not.toContainText(/Intervals|transition|cutover/iu);
-  await page.screenshot({ path: join(tmpdir(), "task0184-connections-new-user-320.png"), fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("task0184-connections-new-user-320.png"), fullPage: true });
   await field.fill(apiKey);
   await card.getByRole("button", { name: "Connect Garmin", exact: true }).click();
   await expect(card.getByRole("status")).toHaveText("Connected. Waiting to sync with Garmin…");
@@ -118,6 +116,9 @@ test("a new user connects an empty Garmin account with one submit and no browser
   await card.getByRole("button", { name: "Import Garmin history…", exact: true }).click();
   await expect(card.getByRole("button", { name: "Importing Garmin history…", exact: true })).toBeDisabled();
   await card.getByRole("button", { name: "Disconnect Garmin", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await card.getByRole("button", { name: "Disconnect Garmin", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm disconnect" }).click();
   await expect(card.getByText("Garmin is not connected.", { exact: true })).toBeVisible();
   await expect(card.getByLabel("Garmin personal API key")).toHaveValue("");
   await expect(card.getByRole("button", { name: "Delete Garmin imported data…", exact: true })).toBeVisible();
@@ -173,6 +174,9 @@ test("delayed Garmin polling cannot overwrite newer connect or disconnect result
   await page.clock.fastForward(30_000);
   await expect.poll(() => delayed.length).toBe(1);
   await card.getByRole("button", { name: "Disconnect Garmin", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await card.getByRole("button", { name: "Disconnect Garmin", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm disconnect" }).click();
   await expect(card.getByText("Garmin is not connected.", { exact: true })).toBeVisible();
   const staleDisconnectResponse = page.waitForResponse((response) => response.url().endsWith("/garmin-personal"));
   await json(delayed.shift()!, active);

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+
+const { t } = useLanguage();
 definePageMeta({ middleware: "api-session" });
 useHead({ bodyAttrs: { class: "page-connections" } });
 </script>
@@ -10,10 +12,10 @@ useHead({ bodyAttrs: { class: "page-connections" } });
   >
     <header class="connections-heading">
       <h1 id="connections-title">
-        Connections
+        {{ t('connections') }}
       </h1>
       <p class="lede">
-        Connect Garmin to keep your activity and recovery data up to date.
+        {{ t('connectGarminToKeepYourActivityAnd') }}
       </p>
     </header>
     <GarminPersonalConnection />

@@ -75,7 +75,8 @@ export class McpAuthorizer implements McpAuthorizationBoundary {
     keyResolver: JWTVerifyGetKey = createRemoteJWKSet(
       new URL(jwksUri)
     ),
-    private readonly deniedKids: ReadonlySet<string> = new Set()
+    private readonly deniedKids: ReadonlySet<string> = new Set(),
+    private readonly checkGrant?: (subject:string,grant:string)=>Promise<boolean>
   ) {
     this.jwks = async (header, token) => {
       try {
@@ -117,6 +118,11 @@ export class McpAuthorizer implements McpAuthorizationBoundary {
         "The OAuth access token has no subject",
         "invalid_token", "subject_missing"
       );
+    }
+    if (this.checkGrant) {
+      const active = typeof payload.soy_grant==="string" &&
+        await this.checkGrant(payload.sub,payload.soy_grant).catch(()=>{throw new McpAuthorizationUnavailable("mapping_unavailable");});
+      if(!active) throw new McpAuthorizationError("OAuth grant is not active","invalid_token","invalid");
     }
     const scopes = readScopes(payload);
     if (!scopes.has(requiredScope)) {

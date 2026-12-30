@@ -58,6 +58,7 @@ const environmentSchema = z.object({
   SYNTHETIC_PERSON_ID: z.string().uuid().optional(),
   IDENTITY_OAUTH_ISSUER: z.string().url().optional(),
   IDENTITY_OAUTH_JWKS_URI: z.string().url().optional(),
+  BROWSER_AUTH_SERVICE_KEY: z.string().regex(/^[A-Za-z0-9_-]{43,128}$/).optional(),
   IDENTITY_OAUTH_RESOURCE: z.string().url().optional(),
   IDENTITY_OAUTH_DENIED_KIDS: z.string().max(8_192).optional()
     .superRefine((value, context) => {
@@ -137,6 +138,15 @@ const environmentSchema = z.object({
     environment.API_BROWSER_OAUTH_CLIENT_ID,
     environment.API_BROWSER_SESSION_KEYS
   ];
+  const serviceKey = environment.BROWSER_AUTH_SERVICE_KEY;
+  if (environment.PERSON_CONTEXT_MODE === "authenticated" &&
+      (!serviceKey || environment.API_BROWSER_SESSION_KEYS?.split(",").some(key => key.trim() === serviceKey))) {
+    context.addIssue({
+      code: "custom",
+      path: ["BROWSER_AUTH_SERVICE_KEY"],
+      message: "Authenticated requests require a dedicated Identity verification credential"
+    });
+  }
   if (browserSettings.some(Boolean) && !browserSettings.every(Boolean)) {
     context.addIssue({
       code: "custom",

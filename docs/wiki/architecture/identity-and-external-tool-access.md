@@ -22,7 +22,7 @@ recovery, OAuth protocol, signing-key metadata, and security-audit persistence
 exist. Runtime PostgreSQL ownership and database-aware readiness are wired;
 the first-passkey bootstrap, passkey registration/login HTTP flow, secure
 browser session, exact-Origin validation, and session-bound CSRF defense are
-implemented. TOTP emergency recovery and passkey/session management are also
+implemented. Two-proof recovery and passkey/session management are also
 implemented. The OAuth HTTP profile and the API-owned MCP resource server are
 implemented. The first staging key/client provisioning, subject binding, and
 external OAuth/MCP smoke are complete. Deployment and reprovisioning of the
@@ -134,26 +134,37 @@ compromise and VM loss remain accepted risks.
 
 Login is passkey-first through WebAuthn, initially implemented with pinned
 `@simplewebauthn/server` 13.3.2 behind a project-owned adapter. Accounts can
-register multiple passkeys. Emergency recovery uses an optional TOTP factor
-from an RFC 6238-compatible authenticator application. It authorizes only a
-narrow replacement-passkey enrollment and then revokes existing sessions. No
-password, email-only, SMS, or security-question fallback is allowed. Existing
-recovery-code tables are retained but are not part of the initial product flow.
+register multiple passkeys. Self-service recovery requires a verified email
+challenge and either an authenticator code or one unused backup code.
+The legacy TOTP-only route denies issuance. A second active passkey is
+required before removing the last one.
 
 Discoverable credentials require user verification and use attestation `none`.
 Hashed single-use challenges expire after at most five minutes. Signature
 counters are retained as secondary risk and audit evidence rather than a hard
 failure condition for synchronized passkeys.
 
-Browser/OAuth sessions use a 30-day sliding inactivity deadline with no
-absolute maximum lifetime. Successful browser-session use or refresh-token
-rotation extends the deadline; ordinary resource requests using a short-lived
-JWT do not contact Identity and do not count as session activity. A session is
-bound to the passkey that established it. Users can list, rename, and revoke
-passkeys and can list and revoke sessions. Revoking a passkey revokes its
-sessions and refresh families; recovery revokes existing sessions. The final
-usable authentication method cannot be removed without another active passkey
-or valid recovery path.
+Identity sessions use a 30-day sliding inactivity deadline. Passive checks
+and stream traffic do not extend it. A session is bound to the passkey used
+for login. Revoking the key also ends its sessions. Closing another session
+or every browser requires a fresh, single-operation passkey proof. If the
+remote response is lost, the client checks the active list for the same
+current session. It confirms exit only when the target is gone. A retry
+requires a new proof. Repeating a completed revocation for an owned session
+succeeds without duplicate audit or delivery events. Unknown and other
+accounts' session IDs remain indistinguishable.
+
+The browser binds each protected document to its original session using
+the readable CSRF cookie in memory. A login change discards the old screen
+and pending results. Account settings and the journal have separate bindings.
+The server independently validates the session and CSRF proof on writes.
+
+Identity records logout events atomically and retries signed HTTPS delivery to the
+registered journal callback origin. This internal JSON delivery uses a logout
+JWT and duplicate receipts. The API independently checks session status,
+even when delivery fails. Standalone app grants survive ordinary sign-out.
+MCP bearer verification also checks the signed `soy_grant` against Identity
+through `/v1/internal/grant`. Missing grant bindings require reauthorization.
 
 The Recovery connection-erasure flow requires a separate fresh-passkey
 authority. Identity performs a new ceremony and returns a short-lived,
@@ -168,13 +179,35 @@ account and a hashed, single-use enrollment token valid for 15 minutes. It does
 not enable public self-registration or require manual SQL. Additional passkeys
 require an active session.
 
-TOTP recovery requires a unique normalized login handle. The seed is shown
-once as an authenticator QR setup URI and persisted only as AES-256-GCM
-ciphertext with an external key identifier. Six-digit, 30-second codes accept
-one adjacent time step, reject replay, and are persistently throttled. A valid
-code creates a hashed 15-minute recovery authority bound to one WebAuthn
-recovery challenge. Completing replacement enrollment revokes all existing
-sessions and refresh families but leaves passkeys for explicit user review.
+Email enrollment, backup-code rotation, authenticator setup and disabling
+recovery require fresh passkey confirmation. Addresses are unique after
+normalization. The original address remains active until verification.
+The Identity page renders the QR locally with `qrcode` and supports manual
+entry. Identity stores the seed as AES-256-GCM ciphertext. Codes and
+short-lived authorities use server-side verifiers. Both checks must succeed
+in one attempt to obtain a restricted 15-minute WebAuthn enrollment.
+Replacement invalidates previous passkeys, sessions, grants, refresh
+families, TOTP and backup codes in the same transaction. Verified email
+remains. Existing accounts keep their passkeys, sessions in Identity and
+authenticator setup. Pending legacy recovery attempts cannot issue a new
+passkey. Users relying on an authenticator alone need a working passkey to
+add a verified recovery address.
+
+Identity sends [localized recovery mail](../../adr/20261228-recovery-smtp.md)
+over authenticated SMTP with implicit TLS and certificate validation.
+Each message has equivalent plain-text and HTML alternatives. The account
+language selects the copy. Only email confirmation and account recovery
+contain a code. The subject and authored preview omit it. The HTML uses
+inline CID images from Identity’s packaged `assets/email` directory.
+All instructions remain readable without images. The default light palette
+has a dark variant for clients that support the color scheme media query.
+Configure IDENTITY_SMTP_HOST, IDENTITY_SMTP_PORT, IDENTITY_SMTP_FROM,
+IDENTITY_SMTP_USER and IDENTITY_SMTP_PASSWORD together. Omitting the group
+disables delivery. Partial configuration fails startup. A failed enrollment
+send invalidates the challenge and returns 503. Anonymous requests keep the
+same public response on delivery failure. Security notices are best effort
+after commit. No persistent queue stores codes. The isolated TLS test relay
+is excluded from runtime packages.
 
 Every browser POST must carry the exact configured Identity `Origin`.
 Cookie-authenticated mutations additionally require a session-bound
@@ -214,8 +247,8 @@ Identity origin and call relative `/v1/...` routes, so no CORS policy or cookie,
 CSRF, issuer, origin, or WebAuthn RP migration is introduced. The initial
 enrollment bearer is accepted only from a URL fragment, removed before the
 first request, held only in tab memory, and sent only in the Authorization
-header. TOTP/recovery UI and replacement of the narrow Identity-owned OAuth
-interaction page remain outside the first frontend release.
+header. Recovery ceremonies run on the Identity origin. OAuth interaction
+pages remain under Identity control.
 
 For product API calls, the browser starts a top-level Authorization Code + S256
 PKCE navigation at the API. The API exchanges the code server-side, validates
@@ -233,12 +266,46 @@ The callback ignores any return target in its own query and redirects only from
 the verified transaction; absent, invalid, expired, or legacy route state falls
 back to `/progress`.
 
-`GET /browser-auth/session` reuses the API session verifier and returns an empty,
-non-cacheable `204` or `401` without Person, subject, role, expiry, token, or
-cookie details. The static client uses that boolean-equivalent result for its
-landing action and reusable protected-route middleware. Missing or expired
-authority starts top-level OAuth and returns to the original path and query;
-the client does not retain authentication or return state in browser storage.
+An opaque API cookie selects a server-side binding to issuer, subject, web
+client, session UID and Person. It expires after an hour. Each protected
+request checks Identity via `/v1/internal/browser-session` over HTTPS and
+resolves the current Person grant separately. Both deployables require
+`BROWSER_AUTH_SERVICE_KEY` for internal verification. Missing configuration
+fails closed. Legacy snapshot cookies require a new login. Local sign-out
+marks the binding as closing before contacting Identity and retries pending
+closures. A signed notification can remove only matching bindings.
+
+`GET /browser-auth/session` returns a non-cacheable 204 with Content-Language
+and opaque view and version headers, 401 for an absent or invalid binding,
+or 503 when status cannot be verified. The client rechecks on return.
+`GET /browser-auth/events` sends a snapshot version and refresh, ended or
+unavailable hints. The API rechecks active streams after 3.5 seconds between
+checks. The version reflects the account language revision and the latest
+Person journal revision. Database triggers update the latter in the same
+transaction as covered facts. Reconnection compares current versions and
+does not replay personal data. Browsers without EventSource check every
+minute while visible. The client uses the resolved route middleware to
+identify protected pages across equivalent URLs. Returning to an edited
+form rechecks access. Only a version change prompts a deferred refresh.
+The time zone and Garmin forms reread server state without submitting or
+discarding input.
+
+Identity owns `identity_accounts.language`. First-passkey verification accepts
+an optional language and persists it in the enrollment transaction. Existing
+accounts, older clients and sessions without a language default to English.
+The Identity-hosted settings page reads only the current account's display
+name and language through `GET /v1/profile`. It requires a valid Identity
+session and does not read the user's passkey or device list. Changing it uses
+`PATCH /v1/security/language` with a current Identity session, exact Origin
+and session-bound CSRF. The response includes the saved language and an
+optional journal sign-in URL derived from the configured resource origin.
+
+The web callback receives the initial locale. Subsequent verifications
+read the current language from Identity. Language grants no access.
+Identity profile tabs recheck on return and on a timer. Same-origin hints
+carry no profile or session details. The journal requires its own bound
+CSRF header for sign-out. After a denied write (401), the client verifies
+session absence separately. A live or unconfirmed session offers a retry.
 
 OAuth interaction correlation and resume targets are stored as narrow typed
 columns. Authorization resume explicitly binds the interaction's authenticated
@@ -590,10 +657,13 @@ lifecycle.
 - [Identity incident maintenance](../../adr/20260928-separate-identity-incident-maintenance-from-normal-staging-release.md)
 - [Passkey-bound sliding sessions](../../adr/20260806-use-passkey-bound-sliding-identity-sessions.md)
 - [Initial passkey bootstrap and CSRF](../../adr/20260806-bootstrap-first-passkey-and-require-origin-csrf-defense.md)
-- [TOTP emergency recovery](../../adr/20260806-use-totp-for-emergency-passkey-recovery.md)
+- [Account recovery](../../adr/20261228-account-recovery-with-independent-proofs.md)
+- [Browser session revocation](../../adr/20261228-authoritative-browser-session-revocation.md)
+- [Live journal updates](../../adr/20261228-live-journal-updates.md)
 - [Pull-based import and writer cutover](../../adr/20260821-use-pull-based-sheets-import-and-exclusive-writer-cutover.md)
 - [Shared Host/SNI ingress](../../adr/20260805-route-shared-vm-ingress-by-host-and-sni.md)
 - [Static Nuxt edge delivery](../../adr/20260807-serve-static-nuxt-client-through-existing-edge.md)
+- [Account language](../../adr/20261228-store-web-language-in-identity.md)
 - [API-owned browser sessions](../../adr/20260812-use-api-owned-browser-session-cookies.md)
 - [Same-origin browser return routes](../../adr/20260817-preserve-same-origin-browser-return-routes-through-oauth.md)
 - [Progress overview authenticated default](../../adr/20260818-make-progress-overview-the-authenticated-default.md)

@@ -12,47 +12,47 @@ cleanup() {
 
 trap cleanup EXIT HUP INT TERM
 
-git -C "$TEST_ROOT" init --quiet
-git -C "$TEST_ROOT" config user.email test@example.invalid
-git -C "$TEST_ROOT" config user.name 'Shape of You test'
-mkdir -p "$TEST_ROOT/apps/api" "$TEST_ROOT/apps/identity" "$TEST_ROOT/deploy/staging"
-printf '%s\n' node_modules > "$TEST_ROOT/.dockerignore"
-printf '%s\n' api > "$TEST_ROOT/apps/api/source.ts"
-printf '%s\n' identity > "$TEST_ROOT/apps/identity/source.ts"
-printf '%s\n' compose > "$TEST_ROOT/deploy/staging/compose.identity.yaml"
-for input in package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json; do
-  printf '%s\n' "$input" > "$TEST_ROOT/$input"
+# Only model the two read operations the detector needs. Neither hooks nor
+# inherited Git environment variables can redirect writes to a real checkout.
+mkdir "$TEST_ROOT/bin"
+cat > "$TEST_ROOT/bin/git" <<'GIT'
+#!/bin/sh
+set -eu
+[ "$1" = -C ] && [ "$2" = "$REPOSITORY_ROOT" ] || exit 2
+shift 2
+case "$1" in
+  cat-file)
+    [ "$2" = -e ] && [ "$3" = "$BEFORE^{commit}" ] ||
+      { [ "$3" = "$AFTER^{commit}" ] && [ "$SCENARIO" != missing ]; }
+    ;;
+  diff)
+    [ "$2" = --quiet ] && [ "$3" = "$BEFORE" ] && [ "$4" = "$AFTER" ] && [ "$5" = -- ] || exit 2
+    shift 5
+    [ "$SCENARIO" != failure ] || exit 2
+    for path do
+      case "$SCENARIO" in "$path"|"$path"/*) exit 1 ;; esac
+    done
+    ;;
+  *) exit 2 ;;
+esac
+GIT
+chmod 0755 "$TEST_ROOT/bin/git"
+BEFORE=1111111111111111111111111111111111111111
+AFTER=2222222222222222222222222222222222222222
+export BEFORE AFTER
+check_detection() {
+  actual=$(PATH="$TEST_ROOT/bin:$PATH" REPOSITORY_ROOT="$TEST_ROOT" SCENARIO="$1" \
+    sh "$DETECTOR" "${3:-$BEFORE}" "$AFTER")
+  [ "$actual" = "$2" ] || { echo "Unexpected Identity decision for $1" >&2; exit 1; }
+}
+check_detection apps/api/source.ts false
+check_detection apps/web/app/app.vue false
+for input in apps/identity/source.ts deploy/staging/compose.identity.yaml .dockerignore \
+  package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json missing failure; do
+  check_detection "$input" true
 done
-git -C "$TEST_ROOT" add .dockerignore apps deploy package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json
-git -C "$TEST_ROOT" commit --quiet -m baseline
-baseline=$(git -C "$TEST_ROOT" rev-parse HEAD)
-
-printf '%s\n' api-change >> "$TEST_ROOT/apps/api/source.ts"
-git -C "$TEST_ROOT" add apps/api/source.ts
-git -C "$TEST_ROOT" commit --quiet -m api
-api_change=$(git -C "$TEST_ROOT" rev-parse HEAD)
-[ "$(REPOSITORY_ROOT="$TEST_ROOT" sh "$DETECTOR" "$baseline" "$api_change")" = false ]
-
-printf '%s\n' identity-change >> "$TEST_ROOT/apps/identity/source.ts"
-git -C "$TEST_ROOT" add apps/identity/source.ts
-git -C "$TEST_ROOT" commit --quiet -m identity
-identity_change=$(git -C "$TEST_ROOT" rev-parse HEAD)
-[ "$(REPOSITORY_ROOT="$TEST_ROOT" sh "$DETECTOR" "$api_change" "$identity_change")" = true ]
-
-printf '%s\n' lock-change >> "$TEST_ROOT/pnpm-lock.yaml"
-git -C "$TEST_ROOT" add pnpm-lock.yaml
-git -C "$TEST_ROOT" commit --quiet -m lock
-shared_change=$(git -C "$TEST_ROOT" rev-parse HEAD)
-[ "$(REPOSITORY_ROOT="$TEST_ROOT" sh "$DETECTOR" "$identity_change" "$shared_change")" = true ]
-
-printf '%s\n' '*.log' >> "$TEST_ROOT/.dockerignore"
-git -C "$TEST_ROOT" add .dockerignore
-git -C "$TEST_ROOT" commit --quiet -m dockerignore
-dockerignore_change=$(git -C "$TEST_ROOT" rev-parse HEAD)
-[ "$(REPOSITORY_ROOT="$TEST_ROOT" sh "$DETECTOR" "$shared_change" "$dockerignore_change")" = true ]
-
-[ "$(REPOSITORY_ROOT="$TEST_ROOT" sh "$DETECTOR" 0000000000000000000000000000000000000000 "$dockerignore_change")" = true ]
-[ "$(REPOSITORY_ROOT="$TEST_ROOT" sh "$DETECTOR" invalid "$dockerignore_change")" = true ]
+check_detection initial true 0000000000000000000000000000000000000000
+check_detection invalid true invalid
 
 DEPLOY_PACKAGE="$TEST_ROOT/deploy-package"
 DEPLOY_ROOT="$TEST_ROOT/runtime"

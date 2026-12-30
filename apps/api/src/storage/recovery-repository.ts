@@ -9,6 +9,7 @@ import {
   eq,
   exists,
   gte,
+  inArray,
   isNull,
   lte,
   notExists,
@@ -1014,7 +1015,7 @@ export class RecoveryRepository implements RecoveryStore {
         eq(recoveryAssessments.personId, personId),
         this.visibleAssessment(transaction)
       )).orderBy(desc(recoveryAssessments.asOf), desc(recoveryAssessments.id)).limit(limit);
-      return { items: await Promise.all(rows.map((row) => this.hydrateAssessment(transaction, row))) };
+      return { items: await this.hydrateAssessments(transaction, rows) };
     });
   }
 
@@ -1026,7 +1027,7 @@ export class RecoveryRepository implements RecoveryStore {
         eq(recoveryAssessments.localDate, localDate),
         this.visibleAssessment(transaction)
       )).orderBy(desc(recoveryAssessments.asOf), desc(recoveryAssessments.id));
-      return Promise.all(rows.map((row) => this.hydrateAssessment(transaction, row)));
+      return this.hydrateAssessments(transaction, rows);
     });
   }
 
@@ -1039,13 +1040,37 @@ export class RecoveryRepository implements RecoveryStore {
         lte(recoveryAssessments.localDate, to),
         this.visibleAssessment(transaction)
       )).orderBy(desc(recoveryAssessments.localDate), desc(recoveryAssessments.asOf), desc(recoveryAssessments.id));
-      return Promise.all(rows.map((row) => this.hydrateAssessment(transaction, row)));
+      return this.hydrateAssessments(transaction, rows);
     });
   }
 
   private async hydrateAssessment(transaction: DatabaseTransaction, row: RecoveryAssessmentRow): Promise<RecoveryAssessment> {
-    const observationIds = await transaction.select({ id: recoveryAssessmentObservationEvidence.observationId }).from(recoveryAssessmentObservationEvidence).where(eq(recoveryAssessmentObservationEvidence.assessmentId, row.id)).orderBy(asc(recoveryAssessmentObservationEvidence.observationId));
-    const sessionIds = await transaction.select({ id: recoveryAssessmentTrainingEvidence.workoutSessionId }).from(recoveryAssessmentTrainingEvidence).where(eq(recoveryAssessmentTrainingEvidence.assessmentId, row.id)).orderBy(asc(recoveryAssessmentTrainingEvidence.workoutSessionId));
+    return (await this.hydrateAssessments(transaction, [row]))[0]!;
+  }
+
+  private async hydrateAssessments(transaction: DatabaseTransaction, rows: RecoveryAssessmentRow[]): Promise<RecoveryAssessment[]> {
+    const observations = new Map<string, string[]>();
+    const sessions = new Map<string, string[]>();
+    function group(target: Map<string, string[]>, evidence: { parent: string; id: string }[]) {
+      for (const { parent, id } of evidence) {
+        const bucket = target.get(parent) ?? [];
+        bucket.push(id);
+        target.set(parent, bucket);
+      }
+    }
+    const observation = recoveryAssessmentObservationEvidence;
+    const workout = recoveryAssessmentTrainingEvidence;
+    for (let offset = 0; offset < rows.length; offset += 2000) {
+      const ids = rows.slice(offset, offset + 2000).map(row => row.id);
+      group(observations, await transaction.select({ parent: observation.assessmentId, id: observation.observationId })
+        .from(observation).where(inArray(observation.assessmentId, ids)).orderBy(asc(observation.observationId)));
+      group(sessions, await transaction.select({ parent: workout.assessmentId, id: workout.workoutSessionId })
+        .from(workout).where(inArray(workout.assessmentId, ids)).orderBy(asc(workout.workoutSessionId)));
+    }
+    return rows.map(row => this.serializeAssessment(row, observations.get(row.id) ?? [], sessions.get(row.id) ?? []));
+  }
+
+  private serializeAssessment(row: RecoveryAssessmentRow, observationIds: string[], workoutSessionIds: string[]): RecoveryAssessment {
     return {
       id: row.id,
       personId: row.personId,
@@ -1061,8 +1086,8 @@ export class RecoveryRepository implements RecoveryStore {
       dataQuality: row.dataQuality,
       hardStop: row.hardStop,
       evidenceChecksum: row.evidenceChecksum,
-      observationIds: observationIds.map((item) => item.id),
-      workoutSessionIds: sessionIds.map((item) => item.id),
+      observationIds,
+      workoutSessionIds,
       calculation: row.calculationSnapshot,
       dedupeKey: row.dedupeKey,
       createdAt: row.createdAt.toISOString()

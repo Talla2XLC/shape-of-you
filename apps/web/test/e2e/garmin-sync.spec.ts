@@ -1,6 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 const initial = {
@@ -57,7 +55,7 @@ test("Sync now sends one keyless request, shows real queue/worker/completion and
   await expect(page.getByRole("button", { name: "Syncing…", exact: true })).toBeDisabled();
   await page.setViewportSize({ width: 320, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: join(tmpdir(), "task0185-sync-running-320.png"), fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("task0185-sync-running-320.png"), fullPage: true });
   phase = "done";
   await page.clock.fastForward(5_000);
   await expect(page.getByRole("button", { name: "Sync now", exact: true })).toBeEnabled();

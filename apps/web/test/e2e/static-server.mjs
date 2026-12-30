@@ -8,6 +8,8 @@ const contentTypes = new Map([
   [".html", "text/html; charset=utf-8"],
   [".js", "text/javascript; charset=utf-8"],
   [".json", "application/json; charset=utf-8"],
+  [".webp", "image/webp"],
+  [".png", "image/png"],
   [".svg", "image/svg+xml"]
 ]);
 

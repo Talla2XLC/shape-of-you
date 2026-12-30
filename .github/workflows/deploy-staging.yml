@@ -195,6 +195,12 @@ jobs:
           IDENTITY_OAUTH_DENIED_KIDS: ${{ vars.STAGING_IDENTITY_OAUTH_DENIED_KIDS }}
           IDENTITY_CHATGPT_REDIRECT_URI: ${{ vars.STAGING_IDENTITY_CHATGPT_REDIRECT_URI }}
           IDENTITY_WEB_REDIRECT_URI: ${{ vars.STAGING_IDENTITY_WEB_REDIRECT_URI }}
+          BROWSER_AUTH_SERVICE_KEY: ${{ secrets.STAGING_BROWSER_AUTH_SERVICE_KEY }}
+          IDENTITY_SMTP_HOST: ${{ vars.STAGING_IDENTITY_SMTP_HOST }}
+          IDENTITY_SMTP_PORT: ${{ vars.STAGING_IDENTITY_SMTP_PORT }}
+          IDENTITY_SMTP_FROM: ${{ vars.STAGING_IDENTITY_SMTP_FROM }}
+          IDENTITY_SMTP_USER: ${{ secrets.STAGING_IDENTITY_SMTP_USER }}
+          IDENTITY_SMTP_PASSWORD: ${{ secrets.STAGING_IDENTITY_SMTP_PASSWORD }}
           API_BROWSER_SESSION_KEYS: ${{ secrets.STAGING_API_BROWSER_SESSION_KEYS }}
           INTERVALS_ICU_CLIENT_ID: ${{ vars.STAGING_INTERVALS_ICU_CLIENT_ID }}
           INTERVALS_ICU_CLIENT_SECRET: ${{ secrets.STAGING_INTERVALS_ICU_CLIENT_SECRET }}
@@ -206,8 +212,19 @@ jobs:
           API_IDENTITY_KID_DENY_CAPABILITY_VERSION: ${{ steps.api_publication.outputs.api_identity_kid_deny_capability_version }}
         run: |
           set -eu
+          # Reject line breaks before serializing any credentials into the wrapper protocol.
+          for field in BROWSER_AUTH_SERVICE_KEY IDENTITY_SMTP_HOST IDENTITY_SMTP_PORT IDENTITY_SMTP_FROM IDENTITY_SMTP_USER IDENTITY_SMTP_PASSWORD; do
+            value=${!field}
+            [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || exit 1
+          done
+          [[ "$BROWSER_AUTH_SERVICE_KEY" =~ ^[A-Za-z0-9_-]{43,128}$ ]] || exit 1
           test -n "$DATABASE_URL"
           if [ "$DEPLOY_IDENTITY" = true ]; then
+            test -n "$IDENTITY_SMTP_HOST"
+            test -n "$IDENTITY_SMTP_PORT"
+            test -n "$IDENTITY_SMTP_FROM"
+            test -n "$IDENTITY_SMTP_USER"
+            test -n "$IDENTITY_SMTP_PASSWORD"
             test -n "$IDENTITY_DATABASE_URL"
             test -n "$IDENTITY_TOTP_ACTIVE_KEY_ID"
             test -n "$IDENTITY_TOTP_ENCRYPTION_KEYS"
@@ -246,6 +263,11 @@ jobs:
               printf 'IDENTITY_DIGEST=%s\n' "$IDENTITY_DIGEST"
               printf 'IDENTITY_SCHEMA_BACKWARD_COMPATIBLE=%s\n' "$IDENTITY_SCHEMA_BACKWARD_COMPATIBLE"
               printf 'IDENTITY_OAUTH_CLIENTS_BACKWARD_COMPATIBLE=%s\n' "$IDENTITY_OAUTH_CLIENTS_BACKWARD_COMPATIBLE"
+              printf 'IDENTITY_SMTP_HOST=%s\n' "$IDENTITY_SMTP_HOST"
+              printf 'IDENTITY_SMTP_PORT=%s\n' "$IDENTITY_SMTP_PORT"
+              printf 'IDENTITY_SMTP_FROM=%s\n' "$IDENTITY_SMTP_FROM"
+              printf 'IDENTITY_SMTP_USER=%s\n' "$IDENTITY_SMTP_USER"
+              printf 'IDENTITY_SMTP_PASSWORD=%s\n' "$IDENTITY_SMTP_PASSWORD"
               printf 'IDENTITY_DATABASE_URL=%s\n' "$IDENTITY_DATABASE_URL"
               printf 'IDENTITY_TOTP_ACTIVE_KEY_ID=%s\n' "$IDENTITY_TOTP_ACTIVE_KEY_ID"
               printf 'IDENTITY_TOTP_ENCRYPTION_KEYS=%s\n' "$IDENTITY_TOTP_ENCRYPTION_KEYS"
@@ -257,6 +279,7 @@ jobs:
               printf 'IDENTITY_CHATGPT_REDIRECT_URI=%s\n' "$IDENTITY_CHATGPT_REDIRECT_URI"
               printf 'IDENTITY_WEB_REDIRECT_URI=%s\n' "$IDENTITY_WEB_REDIRECT_URI"
             fi
+            printf 'BROWSER_AUTH_SERVICE_KEY=%s\n' "$BROWSER_AUTH_SERVICE_KEY"
             printf 'API_BROWSER_SESSION_KEYS=%s\n' "$API_BROWSER_SESSION_KEYS"
             printf 'IDENTITY_OAUTH_DENIED_KIDS=%s\n' "$IDENTITY_OAUTH_DENIED_KIDS"
             printf 'INTERVALS_ICU_CLIENT_ID=%s\n' "$INTERVALS_ICU_CLIENT_ID"

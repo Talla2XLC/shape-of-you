@@ -161,7 +161,14 @@ pnpm hooks:install
 pnpm check:local
 ```
 
-The installer refuses conflicting existing hooks. `check:local` requires running
+The installer refuses conflicting existing hooks and verifies the checkout root
+before writing local configuration. The push guard keeps Git's original context
+for its own HEAD and status checks. Child checks and the installer clear
+repository-specific Git variables so a linked worktree cannot redirect commands
+in a different directory. Installer and Identity change-detection tests simulate Git
+responses without initializing repositories or touching checkout metadata.
+
+`check:local` requires running
 Docker and executes frozen dependency installation, push-guard tests, lint,
 typecheck, build, the full application test suite including PostgreSQL integration
 tests, and documentation validation. Missing Docker or a failed command stops
